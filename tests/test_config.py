@@ -106,6 +106,58 @@ max_output_tokens = 500
         )
 
 
+def test_trusted_proxy_identity_requires_loopback_and_explicit_mapping():
+    path = Path("examples/factory.toml").resolve()
+    base = path.read_text(encoding="utf-8")
+    configured = parse_toml_bytes(
+        base.replace(
+            "max_output_bytes = 2000000",
+            "max_output_bytes = 2000000\n"
+            'trusted_identity_header = "Tailscale-User-Login"\n'
+            'trusted_identity_map = { "greg@example.com" = "greg" }',
+        ).encode(),
+        path,
+    )
+    assert configured.trusted_identity == (
+        "Tailscale-User-Login",
+        {"greg@example.com": "greg"},
+    )
+    with pytest.raises(ConfigError, match="loopback"):
+        parse_toml_bytes(
+            base.replace('api_host = "127.0.0.1"', 'api_host = "0.0.0.0"')
+            .replace(
+                "max_output_bytes = 2000000",
+                "max_output_bytes = 2000000\n"
+                'trusted_identity_header = "Tailscale-User-Login"\n'
+                'trusted_identity_map = { "greg@example.com" = "greg" }',
+            )
+            .encode(),
+            path,
+        )
+
+
+def test_notifications_require_https_and_a_notify_command():
+    path = Path("examples/factory.toml").resolve()
+    base = path.read_text(encoding="utf-8")
+    with pytest.raises(ConfigError, match="commands.notify"):
+        parse_toml_bytes(
+            (
+                base
+                + '\n[notifications]\nenabled = true\nweb_base_url = "https://factory.example"\n'
+            ).encode(),
+            path,
+        )
+    configured = parse_toml_bytes(
+        (
+            base
+            + '\n[commands.notify]\nargv = ["dark-factory", "adapter", "webhook-notify", "--url-env", "NOTIFY_URL"]\n'
+            + '\n[notifications]\nenabled = true\nweb_base_url = "https://factory.example"\n'
+        ).encode(),
+        path,
+    )
+    assert configured.notifications["enabled"] is True
+
+
 def test_compose_live_example_has_only_live_routes(monkeypatch) -> None:
     path = Path("examples/compose/factory-live.toml").resolve()
     text = path.read_text(encoding="utf-8")

@@ -20,11 +20,68 @@ from dark_factory.ui.app import (
     IssueScreen,
     NewWorkScreen,
     OverviewScreen,
+    ReleasesScreen,
     SettingsScreen,
     run_tui,
 )
 from dark_factory.ui.projection import controller_projection
 from dark_factory.ui.transport import OperatorTransport, RemoteTransport
+
+
+def test_releases_screen_dispatches_digest_bound_approval():
+    class Transport(OperatorTransport):
+        def __init__(self):
+            self.calls = []
+
+        def snapshot(self, work_item_id=None, release_id=None):
+            return snapshot
+
+        def command(self, name, params, actor):
+            self.calls.append((name, params, actor))
+            snapshot["releases"][0]["status"] = "promotion_approved"
+            return {}
+
+    snapshot = {
+        "dispatch": {"pause": "off", "drain": "off", "allowed": True, "reason": "ok"},
+        "items": [],
+        "workers": [],
+        "done_today": 0,
+        "releases": [
+            {
+                "id": "rel_test",
+                "repo": "owner/repo",
+                "kind": "production",
+                "version": "1.0.0",
+                "status": "awaiting_promotion_approval",
+                "commit_sha": "a" * 40,
+                "next": "Approve promotion",
+                "stages": [],
+                "manual_remaining": [],
+                "can_rollback": False,
+            }
+        ],
+    }
+    transport = Transport()
+
+    async def exercise():
+        app = DarkFactoryApp(transport, "greg", snapshot)
+        async with app.run_test() as pilot:
+            app.show_releases()
+            await pilot.pause()
+            assert isinstance(app.screen, ReleasesScreen)
+            await pilot.press("y")
+            await pilot.pause()
+            await pilot.press("y")
+            await pilot.pause()
+
+    asyncio.run(exercise())
+    assert transport.calls == [
+        (
+            "release-approve",
+            {"release_id": "rel_test", "gate": "promote"},
+            "greg",
+        )
+    ]
 
 
 def test_projection_hides_terminal_progress_and_counts_done_today(tmp_path):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import secrets
 import time
@@ -30,6 +31,17 @@ def make_handler(controller: Controller) -> type[BaseHTTPRequestHandler]:
             del sessions[key]
         while len(sessions) >= SESSION_LIMIT:
             del sessions[min(sessions, key=lambda k: sessions[k]["expires"])]
+
+    def create_session(actor: str) -> tuple[str, dict[str, Any]]:
+        purge_sessions()
+        session_id = secrets.token_urlsafe(32)
+        session = {
+            "actor": actor,
+            "csrf": secrets.token_urlsafe(32),
+            "expires": time.time() + 8 * 3600,
+        }
+        sessions[session_id] = session
+        return session_id, session
 
     def throttled(source: str) -> bool:
         now = time.time()
@@ -70,6 +82,26 @@ def make_handler(controller: Controller) -> type[BaseHTTPRequestHandler]:
         def _operator_auth(self) -> bool:
             return (
                 self._auth(controller.cfg.operator_token) or self._session() is not None
+            )
+
+        def _trusted_actor(self) -> str | None:
+            """Resolve only mapped identity asserted by a loopback proxy."""
+            header, mapping = controller.cfg.trusted_identity
+            if not header:
+                return None
+            try:
+                if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                    return None
+            except ValueError:
+                return None
+            identity = self.headers.get(header, "")
+            return mapping.get(identity)
+
+        def _session_cookie(self, session_id: str) -> str:
+            secure = "; Secure" if self.connection.__class__.__module__ == "ssl" else ""
+            return (
+                f"dark_factory_session={session_id}; HttpOnly; SameSite=Strict; "
+                f"Path=/operator; Max-Age=28800{secure}"
             )
 
         def _session_mutation_allowed(self, session: dict[str, Any]) -> bool:
@@ -179,6 +211,24 @@ def make_handler(controller: Controller) -> type[BaseHTTPRequestHandler]:
             if path == "/operator/dashboard":
                 session = self._session()
                 if not session:
+                    actor = self._trusted_actor()
+                    if actor:
+                        session_id, session = create_session(actor)
+                        from dark_factory.ui.web import dashboard_html
+
+                        data = dashboard_html().encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header(
+                            "Content-Security-Policy",
+                            "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                        )
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.send_header("Set-Cookie", self._session_cookie(session_id))
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
                     self.send_response(303)
                     self.send_header("Location", "/operator/login")
                     self.end_headers()
@@ -284,22 +334,11 @@ def make_handler(controller: Controller) -> type[BaseHTTPRequestHandler]:
                     failures.setdefault(source, []).append(time.time())
                     self._send(401, {"ok": False, "error": "unauthorized"})
                     return
-                purge_sessions()
-                session_id, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-                sessions[session_id] = {
-                    "actor": actor.strip(),
-                    "csrf": csrf,
-                    "expires": time.time() + 8 * 3600,
-                }
-                secure = (
-                    "; Secure" if self.connection.__class__.__module__ == "ssl" else ""
-                )
+                session_id, session = create_session(actor.strip())
                 self._send(
                     200,
-                    {"ok": True, "csrf": csrf},
-                    {
-                        "Set-Cookie": f"dark_factory_session={session_id}; HttpOnly; SameSite=Strict; Path=/operator; Max-Age=28800{secure}"
-                    },
+                    {"ok": True, "csrf": session["csrf"]},
+                    {"Set-Cookie": self._session_cookie(session_id)},
                 )
                 return
             if path.startswith("/v1/execution/"):
@@ -389,6 +428,14 @@ def make_handler(controller: Controller) -> type[BaseHTTPRequestHandler]:
 def serve(
     controller: Controller, host: str, port: int, tls=None
 ) -> ThreadingHTTPServer:
+    if controller.cfg.trusted_identity[0] and host not in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
+        raise ControllerError(
+            "trusted identity headers require a strictly loopback API bind"
+        )
     if host not in {"127.0.0.1", "localhost", "::1"} and not tls:
         raise ControllerError(
             "bootstrap API is local-only; remote workers require later qualification"

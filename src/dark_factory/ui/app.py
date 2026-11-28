@@ -17,6 +17,7 @@ from dark_factory.ui.screens import (
     IssueScreen,
     NewWorkScreen,
     OverviewScreen,
+    ReleasesScreen,
     SettingsScreen,
     TextPrompt,
     WorkerScreen,
@@ -118,6 +119,9 @@ class DarkFactoryApp(App[None]):
 
     def show_workers(self) -> None:
         self._replace(WorkersScreen())
+
+    def show_releases(self) -> None:
+        self._replace(ReleasesScreen())
 
     def show_worker(self, worker_id: str) -> None:
         self._replace(WorkerScreen(worker_id))

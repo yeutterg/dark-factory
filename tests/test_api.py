@@ -165,3 +165,41 @@ def test_short_operator_credential_is_refused_at_config_load():
     raw["runtime"]["operator_token"] = "short"
     with pytest.raises(ConfigError, match="32 characters"):
         validate_raw(raw, path, "digest")
+
+
+def test_loopback_proxy_identity_creates_mapped_browser_session(tmp_path):
+    from http.client import HTTPConnection
+
+    cfg, store, server = _server(tmp_path)
+    cfg.raw["runtime"]["trusted_identity_header"] = "Tailscale-User-Login"
+    cfg.raw["runtime"]["trusted_identity_map"] = {"greg@example.com": "greg"}
+    try:
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request(
+            "GET",
+            "/operator/dashboard",
+            headers={"Tailscale-User-Login": "greg@example.com"},
+        )
+        response = conn.getresponse()
+        response.read()
+        assert response.status == 200
+        cookie = response.getheader("Set-Cookie").split(";", 1)[0]
+        conn.request("GET", "/operator/session", headers={"Cookie": cookie})
+        response = conn.getresponse()
+        body = __import__("json").loads(response.read())
+        assert response.status == 200
+        assert body["result"]["actor"] == "greg"
+
+        unmapped = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        unmapped.request(
+            "GET",
+            "/operator/dashboard",
+            headers={"Tailscale-User-Login": "mallory@example.com"},
+        )
+        denied = unmapped.getresponse()
+        denied.read()
+        assert denied.status == 303
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()

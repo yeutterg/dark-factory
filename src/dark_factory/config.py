@@ -321,6 +321,24 @@ class FactoryConfig:
     def workers(self) -> dict[str, dict[str, Any]]:
         return self._table("workers")
 
+    @property
+    def trusted_identity(self) -> tuple[str, dict[str, str]]:
+        """Identity asserted by a loopback-only authenticated reverse proxy."""
+        runtime = self._table("runtime")
+        return (
+            str(runtime.get("trusted_identity_header", "")),
+            dict(runtime.get("trusted_identity_map", {})),
+        )
+
+    @property
+    def notifications(self) -> dict[str, Any]:
+        """Optional, best-effort human-gate and terminal-state notifications."""
+        table = self._table("notifications")
+        return {
+            "enabled": table.get("enabled", False),
+            "web_base_url": str(table.get("web_base_url", "")).rstrip("/"),
+        }
+
     def lease_seconds(self, worker_id: str) -> int:
         return self.workers.get(worker_id, {}).get(
             "lease_seconds", DEFAULT_LEASE_SECONDS
@@ -961,6 +979,7 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             "improvement",
             "disk",
             "gate",
+            "notifications",
             "runners",
             "secret_classes",
         },
@@ -976,6 +995,8 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             "api_port",
             "default_timeout_seconds",
             "max_output_bytes",
+            "trusted_identity_header",
+            "trusted_identity_map",
         },
         "budgets": {"root_cents", "planning_cents", "account_cents"},
         "geography_policy": {"blocked_regions"},
@@ -1020,6 +1041,44 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         raise ConfigError("operators.humans must contain unique named identities")
     if _integer(raw.get("runtime", {}), "api_port", 8745, 1) > 65535:
         raise ConfigError("api_port must be <= 65535")
+
+    runtime = raw.get("runtime", {})
+    identity_header = runtime.get("trusted_identity_header", "")
+    identity_map = runtime.get("trusted_identity_map", {})
+    if "trusted_identity_header" in runtime and not isinstance(identity_header, str):
+        raise ConfigError("runtime.trusted_identity_header must be a string")
+    if "trusted_identity_map" in runtime and not isinstance(identity_map, dict):
+        raise ConfigError("runtime.trusted_identity_map must be a table")
+    if identity_header:
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", identity_header):
+            raise ConfigError("runtime.trusted_identity_header is invalid")
+        if runtime.get("api_host", "127.0.0.1") not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
+            raise ConfigError(
+                "trusted identity headers require a strictly loopback API bind"
+            )
+        if (
+            not isinstance(identity_map, dict)
+            or not identity_map
+            or not all(
+                isinstance(identity, str)
+                and identity.strip()
+                and isinstance(actor, str)
+                and actor.strip()
+                and len(actor) <= 100
+                for identity, actor in identity_map.items()
+            )
+        ):
+            raise ConfigError(
+                "runtime.trusted_identity_map must map identities to named actors"
+            )
+    elif identity_map:
+        raise ConfigError(
+            "runtime.trusted_identity_map requires trusted_identity_header"
+        )
     version = _require(raw, "schema_version", int)
     if version != SCHEMA_VERSION:
         raise ConfigError(
@@ -1177,6 +1236,32 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         and quality_table.get("command", "quality-observer") not in commands
     ):
         raise ConfigError("quality_observer.command must name a configured command")
+
+    notifications = raw.get("notifications", {})
+    if not isinstance(notifications, dict):
+        raise ConfigError("notifications must be a table")
+    _fields(notifications, {"enabled", "web_base_url"}, "notifications")
+    if "enabled" in notifications and type(notifications["enabled"]) is not bool:
+        raise ConfigError("notifications.enabled must be a boolean")
+    if notifications.get("enabled", False):
+        if "notify" not in commands:
+            raise ConfigError(
+                "commands.notify is required when notifications are enabled"
+            )
+        base_url = notifications.get("web_base_url")
+        from urllib.parse import urlparse
+
+        parsed = urlparse(base_url) if isinstance(base_url, str) else None
+        if (
+            not parsed
+            or parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ConfigError("notifications.web_base_url must be an HTTPS URL")
 
     prompts_raw = raw.get("prompts", {})
     if not isinstance(prompts_raw, dict):

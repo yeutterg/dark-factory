@@ -685,6 +685,12 @@ class DispatchMixin(ControllerCore):
             self.store.audit(
                 "controller", "improvement.error", {"error": str(exc)[:500]}
             )
+        try:
+            self.notification_tick()
+        except Exception as exc:  # Notifications never hold or fail recovery.
+            self.store.audit(
+                "controller", "notification.error", {"error": str(exc)[:500]}
+            )
 
     def scrub_retired_credentials(self):
         """Only adapter-declared credential files in retired, owned attempt runtimes.
