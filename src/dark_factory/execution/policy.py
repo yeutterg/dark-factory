@@ -142,6 +142,8 @@ def validate_deployment(raw, routes):
             raise ConfigError("Claude Code requires a subscription account")
         if route.harness == "codex" and route.account_kind != "subscription":
             raise ConfigError("Codex requires a subscription account")
+        if route.harness == "agy" and route.account_kind != "api":
+            raise ConfigError("AGY requires a Gemini API account")
         if route.harness == "pi" and route.account_kind != "api":
             raise ConfigError(
                 "this Pi adapter requires an API account; subscriptions use their native CLI adapter"

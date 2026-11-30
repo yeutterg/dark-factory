@@ -10,7 +10,7 @@ Pick issues from your tracker and approve a plan. Agents then run the work in is
 
 The controller enforces scheduling, budgets, leases, and approvals. Everything specific to your tools is a replaceable adapter:
 
-- **Coding agents:** Each role (planner, critic, coder, and reviewer) is routed to a harness and model. [Claude Code](docs/claude-subscription.md), [Codex CLI](docs/durable-execution.md), and [Pi](docs/pi-together.md) are supported. With Pi, you can use any provider it supports, such as Together. Routes pin the provider, account, region, and spending limit.
+- **Coding agents:** Each role (planner, critic, coder, and reviewer) is routed to a harness and model. [Google Antigravity CLI](docs/google-antigravity.md), [Claude Code](docs/claude-subscription.md), [Codex CLI](docs/durable-execution.md), and [Pi](docs/pi-together.md) are supported. With Pi, you can use any provider it supports, such as Together. Routes pin the provider, account, region, and spending limit.
 - **Trackers and code hosts:** Work comes in and goes out through small JSON command adapters. GitHub adapters are included; another tracker or code host needs a script that speaks the same commands.
 - **Checks and CI/CD:** Acceptance is tied to the canonical commands you already run, such as tests, linters, and builds. Manual gates cover anything else. Results bind to the exact commit, so a passing exit code alone never counts as acceptance.
 - **Execution environments:** Workers can run locally or on [remote machines over verified TLS](docs/distributed-execution.md), under native macOS isolation. OCI and VM sandbox drivers plug into the same interface and are qualified separately.

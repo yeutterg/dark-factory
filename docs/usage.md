@@ -97,6 +97,8 @@ dark-factory --config factory.toml pr-evidence <work-item-id> --number 42 --acto
 
 The [Claude Code subscription adapter](claude-subscription.md) supports planner, critic and reviewer assignments using a subscription OAuth token from `claude setup-token`. API-key fallback is prohibited. It does not enable child-graph execution or automatic plan comparisons.
 
+The [Google Antigravity CLI adapter](google-antigravity.md) supports all four roles through a pinned first-party Gemini API route. It uses a fresh per-attempt home and explicit project credential, rejects executable workspace customizations, and requires live pricing evidence. Fixture coverage is not installed-CLI or live-route qualification.
+
 ## Operate one controller
 
 Operator names (`--actor`, the browser session's name) are asserted by whoever holds the operator credential. They are recorded in the audit log and checked against `operators.humans`, but they are not authenticated identities: anyone with the credential can use any listed name. Per-operator credentials are a later increment.

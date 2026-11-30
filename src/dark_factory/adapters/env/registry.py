@@ -164,18 +164,24 @@ class OciEnvironment(NativeEnvironment):
             if Path(name).is_absolute() or ".." in Path(name).parts:
                 raise ValueError("immutable path escapes runtime")
             mount(path)
-        # Only execution variables and the selected route credential enter the container.
-        for key in [
-            "HOME",
-            "TMPDIR",
-            "LANG",
-            "PYTHONDONTWRITEBYTECODE",
-            "GIT_CONFIG_NOSYSTEM",
-            "GIT_CONFIG_GLOBAL",
-            "PI_OFFLINE",
-            "PI_TELEMETRY",
-            self.route.get("auth_env", ""),
-        ]:
+        # Only execution variables declared by the selected harness and its route
+        # credential enter the container. Adapter-created aliases are populated in
+        # the final process environment after this argv prefix has been built.
+        from dark_factory.adapters.harness.registry import adapter_for
+
+        adapter_keys = adapter_for(self.route.get("harness", "fake")).environment_keys
+        for key in dict.fromkeys(
+            [
+                "HOME",
+                "TMPDIR",
+                "LANG",
+                "PYTHONDONTWRITEBYTECODE",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_GLOBAL",
+                *adapter_keys,
+                self.route.get("auth_env", ""),
+            ]
+        ):
             if key:
                 argv.extend(["--env", key])
         argv.append(recipe["image"])

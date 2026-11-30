@@ -1372,7 +1372,7 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             raise ConfigError("unsupported harness") from exc
         if not adapter.supports_effort and "effort" in routes_raw[route.id]:
             raise ConfigError(
-                "explicit effort is supported only by native Claude Code and Codex adapters"
+                "explicit effort is supported only by native AGY, Claude Code and Codex adapters"
             )
         if route.effort not in {"low", "medium", "high", "xhigh", "max"}:
             raise ConfigError("invalid route effort")

@@ -2,11 +2,18 @@ from dark_factory.redaction import MASK, redact
 
 
 def test_exact_values_and_credential_shapes_are_masked():
-    text = "key=hunter2-secret-value and ghp_" + "A" * 36 + " and sk-ant-" + "b" * 40
+    text = (
+        "key=hunter2-secret-value and ghp_"
+        + "A" * 36
+        + " and sk-ant-"
+        + "b" * 40
+        + " and AIza"
+        + "c" * 35
+    )
     out = redact(text, ["hunter2-secret-value"])
     assert "hunter2-secret-value" not in out
-    assert "ghp_" not in out and "sk-ant-" not in out
-    assert out.count(MASK) == 3
+    assert "ghp_" not in out and "sk-ant-" not in out and "AIza" not in out
+    assert out.count(MASK) == 4
 
 
 def test_short_values_are_not_treated_as_secrets_and_none_is_safe():

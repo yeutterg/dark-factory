@@ -105,12 +105,14 @@ AGENT_TYPES = {
 }
 # Harness names a Warp agent may request, and the local adapter each corresponds to.
 HARNESS_ADAPTERS = {
+    "agy": "agy",
     "claude": "claude-code",
     "claude-code": "claude-code",
     "codex": "codex",
+    "gemini": "agy",
     "pi": "pi",
 }
-HARNESS_TYPES = {"claude", "claude-code", "codex", "gemini", "oz", "pi"}
+HARNESS_TYPES = {"agy", "claude", "claude-code", "codex", "gemini", "oz", "pi"}
 RUNNER_OS = {"linux", "macos", "windows"}
 IMPROVEMENT_DIR = "self-improvement"
 KNOWN_RESOURCE_DIRS = {

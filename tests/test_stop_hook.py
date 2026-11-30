@@ -125,6 +125,10 @@ def test_project_credential_shapes_and_local_profiles_are_blocked(repo):
     with pytest.raises(RuntimeError, match="credential"):
         hook.checkpoint(source, {str(remote)})
     (source / "docs" / "auth.md").unlink()
+    (source / "docs" / "auth.md").write_text("AIza" + "a" * 35 + "\n")
+    with pytest.raises(RuntimeError, match="credential"):
+        hook.checkpoint(source, {str(remote)})
+    (source / "docs" / "auth.md").unlink()
     (source / "scripts").mkdir()
     (source / "scripts" / "live.toml").write_text("operator_token = 'x'\n")
     (source / "examples").mkdir()
