@@ -16,7 +16,7 @@ from dark_factory.runner import (
     RunnerError,
     RunnerTimeout,
 )
-from dark_factory.subprocess_backends.base import BackendHandle
+from dark_factory.subprocess_backends.base import AgentStatus, BackendHandle
 
 
 class DirectBackend:
@@ -31,6 +31,12 @@ class DirectBackend:
             "server_reachable": True,
             "detail": "native direct process-group supervision",
         }
+
+    def get_status(self, target_id: str) -> AgentStatus:
+        return AgentStatus(state="unknown", source=self.name)
+
+    def capture_output(self, target_id: str, max_chars: int = 2000) -> str:
+        return ""
 
     def supervise(
         self,

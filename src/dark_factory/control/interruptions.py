@@ -82,9 +82,79 @@ class InterruptionMixin(ControllerCore):
 
     def _automatic_resumes(self, job_id):
         return self.store.one(
-            "SELECT COUNT(*) n FROM interruptions WHERE job_id=? AND outcome='auto_resumed' AND category<>'intervention'",
+            "SELECT COUNT(*) n FROM interruptions WHERE job_id=? AND outcome='auto_resumed' AND category NOT IN ('intervention','completion_continuation')",
             (job_id,),
         )["n"]
+
+    def completion_continuations(self, job_id: str) -> int:
+        row = self.store.one(
+            "SELECT COUNT(*) n FROM interruptions WHERE job_id=? AND category='completion_continuation'",
+            (job_id,),
+        )
+        return int(row["n"]) if row else 0
+
+    @atomic
+    def record_completion_review(
+        self,
+        wid: str,
+        job_id: str,
+        attempt_id: str,
+        verdict: dict,
+        guidance: str = "",
+    ) -> dict:
+        """Record a post-stop completion review decision, its cost, and any continuation guidance."""
+        cents = verdict.get("cost_cents")
+        if type(cents) is int and cents > 0:
+            self.store.execute(
+                "INSERT INTO costs(id,root_id,attempt_id,source,amount_cents,currency,status,created_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    new_id("cost"),
+                    wid,
+                    attempt_id,
+                    "completion-reviewer",
+                    cents,
+                    "USD",
+                    "reported",
+                    now_iso(),
+                ),
+            )
+            self.store.execute(
+                "UPDATE work_items SET spent_cents=spent_cents+? WHERE id=?",
+                (cents, wid),
+            )
+        intervention_id = None
+        if verdict.get("verdict") == "continue" and guidance.strip():
+            intervention_id = new_id("intv")
+            self.store.execute(
+                """INSERT INTO attempt_interventions
+                (id,root_id,job_id,attempt_id,actor,message,status,created_at)
+                VALUES (?,?,?,?,?,?,'pending',?)""",
+                (
+                    intervention_id,
+                    wid,
+                    job_id,
+                    attempt_id,
+                    "completion-reviewer",
+                    guidance.strip()[:2000],
+                    now_iso(),
+                ),
+            )
+        self.store.audit(
+            "completion-reviewer",
+            "completion_review.decided",
+            {
+                "root": wid,
+                "job_id": job_id,
+                "attempt_id": attempt_id,
+                "verdict": verdict.get("verdict"),
+                "source": verdict.get("source"),
+                "cost_cents": cents or 0,
+                "missing_count": len(verdict.get("missing") or []),
+                "intervention_id": intervention_id,
+            },
+        )
+        return {"intervention_id": intervention_id, "verdict": verdict.get("verdict")}
 
     def _interruption_state(self, row):
         """Facts a decision agent may see: no credentials, bounded text."""
@@ -186,7 +256,10 @@ class InterruptionMixin(ControllerCore):
         ):
             # The decision agent runs outside any transaction.
             advice = (
-                None if row["category"] == "intervention" else self._ask_decider(row)
+                None
+                if row["category"]
+                in {"intervention", "completion_continuation", "needs_attention"}
+                else self._ask_decider(row)
             )
             with self.store.transaction(), self.decision():
                 settled += self._apply_interruption(row["id"], advice, actor)

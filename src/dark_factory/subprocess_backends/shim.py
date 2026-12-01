@@ -30,6 +30,20 @@ from dark_factory.runner import (
 from dark_factory.subprocess_backends.base import BackendHandle
 
 
+def _emit_osc_7501(state: str, title: str = "", msg: str = "") -> None:
+    """Emit a lightweight OSC 7501 program_status sequence for Rex blocks."""
+    clean_title = (title or "dark-factory").replace(";", " ").replace("\x07", "")[:64]
+    parts = [f"state={state}", "app=dark-factory", f"title={clean_title}"]
+    if msg:
+        clean_msg = msg.replace(";", " ").replace("\x07", "").replace("\n", " ")[:120]
+        parts.append(f"msg={clean_msg}")
+    try:
+        sys.stdout.write(f"\x1b]7501;{';'.join(parts)}\x07")
+        sys.stdout.flush()
+    except OSError:
+        pass
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(payload), encoding="utf-8")
@@ -67,7 +81,10 @@ def run_wrapped(spec_path: Path) -> int:
     max_output_bytes = int(spec["max_output_bytes"])
     redactions: list[str] = spec.get("redactions") or []
     label = str(spec.get("label") or "")
+    backend_name = str(spec.get("backend_name") or "")
 
+    if backend_name == "rex":
+        _emit_osc_7501("working", label)
     if label:
         sys.stdout.write(f"[dark-factory] starting {label}\n")
         sys.stdout.flush()
@@ -153,6 +170,9 @@ def run_wrapped(spec_path: Path) -> int:
                 proc.stdout.close()
             if proc.stderr is not None:
                 proc.stderr.close()
+        if backend_name == "rex":
+            final_state = "done" if not error_kind and exit_code == 0 else "error"
+            _emit_osc_7501(final_state, label, error_msg)
         _atomic_write_json(
             exit_path,
             {
@@ -221,6 +241,7 @@ def supervise_via_multiplexer(
         "timeout_seconds": timeout_seconds,
         "max_output_bytes": max_output_bytes,
         "label": label or "",
+        "backend_name": backend_name,
         "redactions": list(redactions or []),
     }
     fd = os.open(spec_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

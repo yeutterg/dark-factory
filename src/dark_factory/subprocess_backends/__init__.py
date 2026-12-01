@@ -1,9 +1,11 @@
 """Switchable subprocess execution backends (direct, Herdr, Rex server)."""
 
 from dark_factory.subprocess_backends.base import (
+    AGENT_STATUS_STATES,
     BACKEND_NAMES,
     DEFAULT_SUBPROCESS_CONFIG,
     SCOPE_NAMES,
+    AgentStatus,
     BackendHandle,
     SubprocessBackend,
 )
@@ -17,9 +19,11 @@ from dark_factory.subprocess_backends.registry import (
 from dark_factory.subprocess_backends.rex import RexBackend
 
 __all__ = [
+    "AGENT_STATUS_STATES",
     "BACKEND_NAMES",
     "DEFAULT_SUBPROCESS_CONFIG",
     "SCOPE_NAMES",
+    "AgentStatus",
     "BackendHandle",
     "DirectBackend",
     "HerdrBackend",

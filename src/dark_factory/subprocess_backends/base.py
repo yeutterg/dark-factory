@@ -9,6 +9,28 @@ from typing import Any, Protocol
 
 BACKEND_NAMES = frozenset({"direct", "herdr", "rex"})
 SCOPE_NAMES = frozenset({"harnesses", "attempts"})
+AGENT_STATUS_STATES = frozenset(
+    {"working", "idle", "blocked", "done", "error", "unknown"}
+)
+
+
+@dataclass(frozen=True)
+class AgentStatus:
+    """Normalized agent lifecycle status reported by a subprocess backend."""
+
+    state: str = "unknown"
+    kind: str = ""  # "", "permission", "question", "auth"
+    message: str = ""
+    source: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "kind": self.kind,
+            "message": self.message,
+            "source": self.source,
+        }
+
 
 DEFAULT_SUBPROCESS_CONFIG: dict[str, Any] = {
     "backend": "direct",

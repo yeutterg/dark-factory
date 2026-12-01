@@ -10,8 +10,43 @@ from pathlib import Path
 from typing import Any
 
 from dark_factory.runner import RunnerError
-from dark_factory.subprocess_backends.base import BackendHandle
+from dark_factory.subprocess_backends.base import (
+    AGENT_STATUS_STATES,
+    AgentStatus,
+    BackendHandle,
+)
 from dark_factory.subprocess_backends.shim import supervise_via_multiplexer
+
+
+def _parse_herdr_status(output: str) -> AgentStatus:
+    text = (output or "").strip()
+    if not text:
+        return AgentStatus(state="unknown", source="herdr")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        nested = data.get("agent")
+        container: dict[str, Any] = nested if isinstance(nested, dict) else data
+        raw_state = (
+            str(container.get("state") or container.get("status") or "").strip().lower()
+        )
+        state = raw_state if raw_state in AGENT_STATUS_STATES else "unknown"
+        kind = str(container.get("kind") or "").strip().lower()
+        message = str(
+            container.get("message") or container.get("detail") or ""
+        ).strip()[:300]
+        return AgentStatus(state=state, kind=kind, message=message, source="herdr")
+    for line in text.splitlines():
+        lower = line.strip().lower()
+        for prefix in ("state:", "status:", "agent_state:"):
+            if lower.startswith(prefix):
+                val = lower.split(":", 1)[1].strip().split()[0]
+                if val in AGENT_STATUS_STATES:
+                    return AgentStatus(state=val, source="herdr")
+    return AgentStatus(state="unknown", source="herdr")
+
 
 _ID_RE = re.compile(
     r"\b(?:pane[_-][A-Za-z0-9_-]+|[0-9a-f]{8,36}|[A-Za-z0-9_-]{4,64})\b"
@@ -164,6 +199,7 @@ class HerdrBackend:
                 self._run(["pane", "rename", pane_id, label[:80]], timeout=3.0)
             except Exception:
                 pass
+        self.report_agent_state(pane_id, "working", label or "dark-factory")
         return BackendHandle(
             backend=self.name,
             target_id=pane_id,
@@ -185,6 +221,55 @@ class HerdrBackend:
         """Send live terminal text to a running Herdr pane."""
         proc = self._run(["pane", "send-text", target_id, text], timeout=5.0)
         return proc.returncode == 0
+
+    def get_status(self, target_id: str) -> AgentStatus:
+        """Read native agent lifecycle status for a Herdr pane."""
+        if not target_id:
+            return AgentStatus(state="unknown", source=self.name)
+        try:
+            proc = self._run(["agent", "get", target_id], timeout=5.0)
+        except (OSError, subprocess.TimeoutExpired):
+            return AgentStatus(state="unknown", source=self.name)
+        if proc.returncode != 0:
+            return AgentStatus(state="unknown", source=self.name)
+        return _parse_herdr_status(proc.stdout)
+
+    def capture_output(self, target_id: str, max_chars: int = 2000) -> str:
+        """Read a bounded tail of terminal output from a Herdr pane."""
+        if not target_id or max_chars <= 0:
+            return ""
+        try:
+            proc = self._run(["pane", "read", target_id], timeout=5.0)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if proc.returncode != 0:
+            return ""
+        return (proc.stdout or "")[-max_chars:]
+
+    def report_agent_state(
+        self, target_id: str, state: str, label: str = "dark-factory", message: str = ""
+    ) -> bool:
+        """Best-effort publish of lifecycle state for sandboxed agents in Herdr."""
+        if not target_id or state not in {"idle", "working", "blocked", "unknown"}:
+            return False
+        args = [
+            "pane",
+            "report-agent",
+            "--source",
+            "dark-factory",
+            "--agent",
+            (label or "dark-factory")[:64],
+            "--state",
+            state,
+        ]
+        if message:
+            args += ["--message", message[:200]]
+        args.append(target_id)
+        try:
+            proc = self._run(args, timeout=3.0)
+            return proc.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def supervise(
         self,

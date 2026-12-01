@@ -9,8 +9,52 @@ from pathlib import Path
 from typing import Any
 
 from dark_factory.runner import RunnerError
-from dark_factory.subprocess_backends.base import BackendHandle
+from dark_factory.subprocess_backends.base import (
+    AGENT_STATUS_STATES,
+    AgentStatus,
+    BackendHandle,
+)
 from dark_factory.subprocess_backends.shim import supervise_via_multiplexer
+
+_REX_STATE_PRIORITY = {
+    "blocked": 5,
+    "error": 4,
+    "working": 3,
+    "done": 2,
+    "idle": 1,
+    "unknown": 0,
+}
+
+
+def _parse_rex_program_status(output: str) -> AgentStatus:
+    text = (output or "").strip()
+    if not text:
+        return AgentStatus(state="unknown", source="rex")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return AgentStatus(state="unknown", source="rex")
+    if not isinstance(data, dict):
+        return AgentStatus(state="unknown", source="rex")
+    records = data.get("records")
+    if not isinstance(records, list) or not records:
+        return AgentStatus(state="unknown", source="rex")
+    best = AgentStatus(state="unknown", source="rex")
+    best_rank = -1
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        raw_state = str(rec.get("state") or "idle").strip().lower()
+        state = raw_state if raw_state in AGENT_STATUS_STATES else "idle"
+        rank = _REX_STATE_PRIORITY.get(state, 0)
+        if rank >= best_rank:
+            best_rank = rank
+            kind = str(rec.get("kind") or "").strip().lower()
+            if kind not in {"permission", "question", "auth"}:
+                kind = ""
+            message = str(rec.get("msg") or rec.get("title") or "").strip()[:300]
+            best = AgentStatus(state=state, kind=kind, message=message, source="rex")
+    return best
 
 
 def _extract_block_id(output: str) -> str:
@@ -185,6 +229,38 @@ class RexBackend:
             force_no_autostart=True,
         )
         return proc.returncode == 0
+
+    def get_status(self, target_id: str) -> AgentStatus:
+        """Read OSC 7501 program_status records from a Rex terminal block."""
+        if not target_id:
+            return AgentStatus(state="unknown", source=self.name)
+        try:
+            proc = self._run(
+                ["block", "call", target_id, "program_status"],
+                timeout=5.0,
+                force_no_autostart=True,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return AgentStatus(state="unknown", source=self.name)
+        if proc.returncode != 0:
+            return AgentStatus(state="unknown", source=self.name)
+        return _parse_rex_program_status(proc.stdout)
+
+    def capture_output(self, target_id: str, max_chars: int = 2000) -> str:
+        """Read a bounded tail of terminal output from a Rex block."""
+        if not target_id or max_chars <= 0:
+            return ""
+        try:
+            proc = self._run(
+                ["block", "capture", "-b", target_id, "--trim"],
+                timeout=5.0,
+                force_no_autostart=True,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        if proc.returncode != 0:
+            return ""
+        return (proc.stdout or "")[-max_chars:]
 
     def supervise(
         self,

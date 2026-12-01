@@ -379,6 +379,29 @@ so an older global script or a source-checkout-relative module path cannot be
 selected accidentally. Third-party adapters remain ordinary explicit command
 arrays speaking the same JSON contract.
 
+#### Status-driven completion review (token-light)
+
+An optional `[completion_review]` table supervises implementation runs using native Herdr/Rex agent status (`herdr agent get` / `rex block call ... program_status` via OSC 7501) with zero LLM calls while the harness is working. When a harness stops or reports `blocked`, deterministic checks run first (auth prompts escalate immediately at 0 tokens; empty diffs with unfinished items auto-continue at 0 tokens). If a cheap flash model is configured, it runs only after a stop against a compact diffstat/diff (skipping lockfiles) and redacted output tail (`max_output_tokens <= 512`), returning `complete`, `continue` (checkpoint-and-resume with concrete remaining gaps, capped at `max_continuations <= 3`), or `escalate_human`.
+
+```toml
+[completion_review]
+enabled = true
+max_continuations = 2
+# Omit model fields below to run deterministic-only (0-token) mode:
+model = "gpt-4o-mini"
+endpoint = "https://api.openai.com/v1/chat/completions"
+auth_env = "OPENAI_API_KEY"
+provider = "openai"
+region = "US"
+input_price = 0.15
+output_price = 0.60
+pricing_evidence = "OpenAI pricing table"
+budget_cents = 10
+max_diff_chars = 6000
+max_output_chars = 2000
+max_output_tokens = 256
+```
+
 ## Pipeline, outside agents and releases
 
 `dark-factory work-start|work-plan|work-checkout|work-submit|work-status` carry a change from any coding

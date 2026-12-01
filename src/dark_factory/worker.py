@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dark_factory import artifacts
+from dark_factory.adapters.decision.completion_reviewer import evaluate_completion
 from dark_factory.adapters.env.native import NativeEnvironment, process_environment
 from dark_factory.adapters.env.registry import environment_for
 from dark_factory.adapters.git.local import capture, git
@@ -29,6 +30,7 @@ from dark_factory.models import ACTIVE_ATTEMPT
 from dark_factory.redaction import redact
 from dark_factory.runner import CommandRunner, RunnerTimeout
 from dark_factory.store import new_id
+from dark_factory.subprocess_backends.base import AgentStatus, BackendHandle
 from dark_factory.subprocess_backends.direct import DirectBackend
 from dark_factory.subprocess_backends.registry import (
     backend_for,
@@ -219,6 +221,9 @@ class Worker:
             + "\n\nFactory factual brief (permissions are enforced by code):\n"
             + json.dumps(common, indent=2)
         )
+
+    def _evaluate_completion(self, **kwargs):
+        return evaluate_completion(**kwargs)
 
     def _unstarted_claims(self):
         """Attempts this worker leased but never started (no workspace, no process)."""
@@ -464,8 +469,15 @@ class Worker:
                     claimed["inputs"].get("subprocess") or self.cfg.subprocess
                 )
                 subprocess_backend = backend_for(sub_cfg)
+                completion_cfg = self.cfg.completion_review
+                live_handle: BackendHandle | None = None
+                blocked_status: AgentStatus | None = None
+                captured_tail = ""
+                last_status_poll = time.monotonic()
 
                 def on_handle(handle):
+                    nonlocal live_handle
+                    live_handle = handle
                     result["subprocess"] = handle.to_dict()
                     self.store.audit(
                         self.worker_id,
@@ -511,6 +523,33 @@ class Worker:
                     elif stopped():
                         cancelled = True
                         harness.cancel()
+                    elif (
+                        job["kind"] == "implement"
+                        and completion_cfg["enabled"]
+                        and blocked_status is None
+                        and live_handle is not None
+                        and subprocess_backend.name in {"herdr", "rex"}
+                        and time.monotonic() - last_status_poll
+                        >= completion_cfg["status_poll_seconds"]
+                    ):
+                        last_status_poll = time.monotonic()
+                        status = subprocess_backend.get_status(live_handle.target_id)
+                        if status.state == "blocked":
+                            blocked_status = status
+                            result["agent_status"] = status.to_dict()
+                            captured_tail = redact(
+                                subprocess_backend.capture_output(
+                                    live_handle.target_id,
+                                    completion_cfg["max_output_chars"],
+                                ),
+                                redactions,
+                            )
+                            self.store.audit(
+                                self.worker_id,
+                                "attempt.agent_status",
+                                {"attempt_id": attempt_id, **status.to_dict()},
+                            )
+                            harness.cancel()
                     if event.type != "heartbeat":
                         if event.type == "session":
                             self.store.audit(
@@ -528,7 +567,11 @@ class Worker:
                                 "data": event.data,
                             }
                         )
-                        if job["kind"] == "implement" and not intervening():
+                        if (
+                            job["kind"] == "implement"
+                            and not intervening()
+                            and blocked_status is None
+                        ):
                             current_digest = artifacts.workspace_fingerprint(
                                 prepared.workspace,
                                 snapshot["source"].get("ephemeral_paths", []),
@@ -601,7 +644,11 @@ class Worker:
                     "reported" if answer.usage.get("reported_cost") else "estimated",
                 )
                 result["prompt_sha256"] = artifacts.digest(runtime / "prompt.txt")
-                if job["kind"] == "implement" and not intervening():
+                if (
+                    job["kind"] == "implement"
+                    and not intervening()
+                    and blocked_status is None
+                ):
                     try:
                         report = json.loads(output)
                     except ValueError:
@@ -682,7 +729,119 @@ class Worker:
                         error = "protected or out-of-scope changes: " + str(
                             result["candidate"]["scope_violations"]
                         )
-                elif job["kind"] == "remediate" and not intervening():
+                if (
+                    job["kind"] == "implement"
+                    and completion_cfg["enabled"]
+                    and not intervening()
+                    and not cancelled
+                    and not timed_out
+                    and (
+                        blocked_status is not None
+                        or (
+                            ok
+                            and not result.get("candidate", {}).get("scope_violations")
+                        )
+                    )
+                ):
+                    work_row = claimed["work_item"]
+                    unfinished = [
+                        {
+                            "id": str(t["id"]),
+                            "title": str(t["title"]),
+                            "state": str(t["state"]),
+                        }
+                        for t in self.store.query(
+                            """SELECT id,title,state FROM tasks
+                            WHERE root_id=? AND plan_version=? AND owner_kind='agent'
+                              AND required=1 AND state NOT IN ('done','cancelled','superseded')
+                            ORDER BY priority,rowid""",
+                            (work_row["id"], work_row["plan_version"]),
+                        )
+                    ]
+                    diff_text = (
+                        result["candidate"]["diff"]
+                        if "candidate" in result
+                        else git(prepared.workspace, "diff", snapshot["base"], "--")
+                    )
+                    diff_stat = git(
+                        prepared.workspace,
+                        "diff",
+                        "--stat",
+                        snapshot["base"],
+                        "--",
+                    )
+                    if not diff_text.strip():
+                        # Include untracked files in diff awareness so new files aren't missed.
+                        untracked = git(
+                            prepared.workspace,
+                            "ls-files",
+                            "--others",
+                            "--exclude-standard",
+                        ).strip()
+                        if untracked:
+                            diff_stat = (
+                                diff_stat + "\nUntracked:\n" + untracked
+                            ).strip()
+                            parts = []
+                            for rel in untracked.splitlines()[:10]:
+                                p = prepared.workspace / rel
+                                if p.is_file():
+                                    parts.append(
+                                        f"diff --git a/{rel} b/{rel}\n"
+                                        + p.read_text(errors="replace")[:2000]
+                                    )
+                            diff_text = "\n".join(parts)
+                    continuations_used = (
+                        self.controller.completion_continuations(job["id"])
+                        if hasattr(self.controller, "completion_continuations")
+                        else 0
+                    )
+                    root_row = self.store.one(
+                        "SELECT spent_cents,spending_ceiling_cents FROM work_items WHERE id=?",
+                        (work_row["id"],),
+                    )
+                    remaining_budget = max(
+                        0,
+                        int(root_row["spending_ceiling_cents"])
+                        - int(root_row["spent_cents"]),
+                    )
+                    review_verdict = self._evaluate_completion(
+                        config=completion_cfg,
+                        criteria=extra["criteria"],
+                        unfinished_tasks=unfinished,
+                        diff_stat=diff_stat,
+                        diff_text=diff_text,
+                        output_tail=captured_tail or output,
+                        agent_status=blocked_status
+                        or AgentStatus(
+                            state="done" if ok else "error",
+                            source=subprocess_backend.name,
+                        ),
+                        continuations_used=continuations_used,
+                        remaining_budget_cents=remaining_budget,
+                    )
+                    result["completion_review"] = review_verdict.to_dict()
+                    if hasattr(self.controller, "record_completion_review"):
+                        self.controller.record_completion_review(
+                            work_row["id"],
+                            job["id"],
+                            attempt_id,
+                            review_verdict.to_dict(),
+                            review_verdict.guidance,
+                        )
+                    if review_verdict.verdict == "continue":
+                        result.pop("candidate", None)
+                        ok = False
+                        cancelled = False
+                        error = f"completion review: {review_verdict.reason}"
+                        result["failure_kind"] = "execution"
+                    elif review_verdict.verdict == "escalate_human":
+                        result.pop("candidate", None)
+                        ok = False
+                        cancelled = False
+                        error = f"agent needs attention: {review_verdict.reason}"
+                        result["failure_kind"] = "execution"
+                if job["kind"] == "remediate" and not intervening():
                     expected = {
                         str(f["thread_id"])
                         for f in claimed["inputs"]

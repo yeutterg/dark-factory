@@ -213,6 +213,29 @@ class FactoryConfig:
         }
 
     @property
+    def completion_review(self) -> dict[str, Any]:
+        """Opt-in status-driven, token-light completion review settings."""
+        table = self._table("completion_review")
+        return {
+            "enabled": bool(table.get("enabled", False)),
+            "model": str(table.get("model") or ""),
+            "endpoint": str(table.get("endpoint") or ""),
+            "auth_env": str(table.get("auth_env") or ""),
+            "provider": str(table.get("provider") or ""),
+            "region": str(table.get("region") or ""),
+            "input_price": float(table.get("input_price", 0.0)),
+            "output_price": float(table.get("output_price", 0.0)),
+            "pricing_evidence": str(table.get("pricing_evidence") or ""),
+            "budget_cents": int(table.get("budget_cents", 10)),
+            "max_continuations": int(table.get("max_continuations", 2)),
+            "max_diff_chars": int(table.get("max_diff_chars", 6000)),
+            "max_output_chars": int(table.get("max_output_chars", 2000)),
+            "max_output_tokens": int(table.get("max_output_tokens", 256)),
+            "min_confidence": float(table.get("min_confidence", 0.75)),
+            "status_poll_seconds": int(table.get("status_poll_seconds", 2)),
+        }
+
+    @property
     def contributor_token(self) -> str:
         """The credential an outside coding agent uses; it cannot approve or accept."""
         reference = self._table("runtime").get("contributor_token_env")
@@ -996,6 +1019,7 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             "decider",
             "task_supervisor",
             "quality_observer",
+            "completion_review",
             "definition",
             "improvement",
             "disk",
@@ -1124,6 +1148,15 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         raise ConfigError("labels must be a string table")
 
     routes_raw, routes, blocked = _parse_routes(raw)
+    from dark_factory.config_validators import validate_completion_review_table
+
+    validate_completion_review_table(
+        raw,
+        blocked,
+        error_cls=ConfigError,
+        fields_fn=_fields,
+        integer_fn=_integer,
+    )
 
     if definition:
         from dark_factory.adapters.harness.registry import adapter_for

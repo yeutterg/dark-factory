@@ -24,6 +24,8 @@ CATEGORY_TEXT = {
     "provider": "the model provider returned a temporary error",
     "invalid_output": "the agent's answer was not in the expected format",
     "intervention": "an operator intervened to guide the step",
+    "completion_continuation": "completion review found remaining work to finish",
+    "needs_attention": "the agent stopped and needs operator attention",
     "time_limit": "the step ran out of time",
     "credentials": "the route's credential was unavailable",
     "archive": "the attempt's work could not be archived",
@@ -58,6 +60,10 @@ def categorize(error: str, timed_out: bool) -> str:
     text = error or ""
     if text.startswith("operator intervention"):
         return "intervention"
+    if text.startswith("completion review:"):
+        return "completion_continuation"
+    if text.startswith("agent needs attention:"):
+        return "needs_attention"
     if text.startswith("worker interrupted"):
         return "worker_lost"
     if text.startswith("worker error"):
@@ -89,7 +95,13 @@ def is_interruption(error: str, timed_out: bool, failure_kind: str | None) -> bo
         timed_out
         or failure_kind in {"execution", "harness"}
         or text.startswith(
-            ("invalid role result", "archive failed", "operator intervention")
+            (
+                "invalid role result",
+                "archive failed",
+                "operator intervention",
+                "completion review:",
+                "agent needs attention:",
+            )
         )
         or text.startswith(("worker interrupted", "worker error"))
     )
@@ -123,6 +135,16 @@ def decide(
         if blockers:
             return Verdict("ask", "stop", reasons, list(blockers))
         return Verdict("resume", "resume", reasons)
+    if category == "completion_continuation":
+        reasons = [f"completion_review: {CATEGORY_TEXT['completion_continuation']}"]
+        if blockers:
+            return Verdict("ask", "stop", reasons, list(blockers))
+        return Verdict("resume", "resume", reasons)
+    if category == "needs_attention":
+        reasons = [f"status: {CATEGORY_TEXT['needs_attention']}"]
+        if blockers:
+            return Verdict("ask", "stop", reasons, list(blockers))
+        return Verdict("ask", "resume", reasons)
     transient = category in TRANSIENT
     suggestion = "resume" if transient else "ask"
     reasons = [f"rules: {CATEGORY_TEXT.get(category, category)}"]

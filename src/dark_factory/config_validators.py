@@ -132,3 +132,90 @@ def validate_subprocess_table(
             raise error_cls("execution.subprocess.rex.binary must be non-empty")
         if "autostart" in rex_cfg and type(rex_cfg["autostart"]) is not bool:
             raise error_cls("execution.subprocess.rex.autostart must be a boolean")
+
+
+def validate_completion_review_table(
+    raw: dict[str, Any],
+    blocked_regions: set[str],
+    *,
+    error_cls: type[Exception],
+    fields_fn: Callable[[dict[str, Any], set[str], str], None],
+    integer_fn: Callable[[dict[str, Any], str, int, int], int],
+) -> None:
+    """Validate the optional [completion_review] policy table."""
+    import math
+
+    table = raw.get("completion_review", {})
+    if not isinstance(table, dict):
+        raise error_cls("completion_review must be a table")
+    if not table:
+        return
+    fields_fn(
+        table,
+        {
+            "enabled",
+            "model",
+            "endpoint",
+            "auth_env",
+            "provider",
+            "region",
+            "input_price",
+            "output_price",
+            "pricing_evidence",
+            "budget_cents",
+            "max_continuations",
+            "max_diff_chars",
+            "max_output_chars",
+            "max_output_tokens",
+            "min_confidence",
+            "status_poll_seconds",
+        },
+        "completion_review",
+    )
+    if "enabled" in table and type(table["enabled"]) is not bool:
+        raise error_cls("completion_review.enabled must be a boolean")
+    if not table.get("enabled", False):
+        return
+    if integer_fn(table, "max_continuations", 2, 0) > 3:
+        raise error_cls("completion_review.max_continuations must be <= 3")
+    integer_fn(table, "budget_cents", 10, 0)
+    if integer_fn(table, "max_diff_chars", 6000, 500) > 24000:
+        raise error_cls("completion_review.max_diff_chars must be <= 24000")
+    if integer_fn(table, "max_output_chars", 2000, 200) > 8000:
+        raise error_cls("completion_review.max_output_chars must be <= 8000")
+    if integer_fn(table, "max_output_tokens", 256, 64) > 512:
+        raise error_cls("completion_review.max_output_tokens must be <= 512")
+    integer_fn(table, "status_poll_seconds", 2, 1)
+    min_conf = table.get("min_confidence", 0.75)
+    if type(min_conf) not in {int, float} or not (0.5 <= float(min_conf) <= 1.0):
+        raise error_cls("completion_review.min_confidence must be between 0.5 and 1.0")
+
+    # Model fields are optional: omitting model runs deterministic-only (0-token) checks.
+    model = table.get("model")
+    if model is not None:
+        for key in (
+            "model",
+            "endpoint",
+            "auth_env",
+            "provider",
+            "region",
+            "pricing_evidence",
+        ):
+            if not isinstance(table.get(key), str) or not str(table[key]).strip():
+                raise error_cls(
+                    f"completion_review.{key} is required when completion_review.model is set"
+                )
+        region = str(table["region"]).strip().upper()
+        if region in {"UNKNOWN", "UNSPECIFIED", ""} or region in blocked_regions:
+            raise error_cls("completion_review.region is blocked by geography policy")
+        for price_key in ("input_price", "output_price"):
+            val = table.get(price_key)
+            if (
+                isinstance(val, bool)
+                or not isinstance(val, (int, float))
+                or not math.isfinite(val)
+                or val < 0
+            ):
+                raise error_cls(
+                    f"completion_review.{price_key} must be a non-negative number"
+                )
