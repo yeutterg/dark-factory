@@ -21,6 +21,7 @@ from dark_factory.control.gate import GateMixin
 from dark_factory.control.graph import default_bootstrap_graph, validate_graph
 from dark_factory.control.improvement import ImprovementMixin
 from dark_factory.control.interruptions import InterruptionMixin
+from dark_factory.control.notifications import NotificationMixin
 from dark_factory.control.planning import PlanningMixin
 from dark_factory.control.policy import PolicyMixin
 from dark_factory.control.quality import QualityMixin
@@ -59,6 +60,7 @@ class Controller(
     ExternalWorkMixin,
     GateMixin,
     InterruptionMixin,
+    NotificationMixin,
     QualityMixin,
     ImprovementMixin,
     ReleaseMixin,

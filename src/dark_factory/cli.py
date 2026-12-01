@@ -328,6 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
             "jev-decision",
             "task-supervisor",
             "quality-observer",
+            "webhook-notify",
         ],
     )
     p_adapter.add_argument(
@@ -481,6 +482,11 @@ def _dispatch(args: argparse.Namespace) -> int:
             )
 
             quality_main(args.adapter_args)
+            return 0
+        if args.name == "webhook-notify":
+            from dark_factory.adapters.notify.webhook import main as notify_main
+
+            notify_main(args.adapter_args)
             return 0
         if args.name == "github-codehost":
             from dark_factory.adapters.git.github import main as git_main

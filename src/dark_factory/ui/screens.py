@@ -33,7 +33,13 @@ from dark_factory.ui import render as r
 if TYPE_CHECKING:
     from dark_factory.ui.app import DarkFactoryApp
 
-GLOBAL_KEYS = [("i", "new work"), ("w", "workers"), ("s", "settings"), ("?", "keys")]
+GLOBAL_KEYS = [
+    ("i", "new work"),
+    ("l", "releases"),
+    ("w", "workers"),
+    ("s", "settings"),
+    ("?", "keys"),
+]
 TABS = (
     ("activity", "activity"),
     ("plan", "plan"),
@@ -200,6 +206,7 @@ class FactoryScreen(Screen):
         Binding("r", "refresh", "Refresh", show=False),
         Binding("i", "new_work", "New work", show=False),
         Binding("w", "workers", "Workers", show=False),
+        Binding("l", "releases", "Releases", show=False),
         Binding("s", "settings", "Settings", show=False),
         Binding("j", "move_down", "Move", show=False),
         Binding("k", "move_up", "Move up", show=False),
@@ -252,6 +259,9 @@ class FactoryScreen(Screen):
 
     def action_workers(self) -> None:
         self.factory.show_workers()
+
+    def action_releases(self) -> None:
+        self.factory.show_releases()
 
     def action_settings(self) -> None:
         self.factory.show_settings()
@@ -2279,6 +2289,130 @@ class DoneScreen(FactoryScreen):
     def open_item(self, event: OptionList.OptionSelected) -> None:
         if event.option_id and event.option_id != "none":
             self.factory.show_issue(event.option_id)
+
+
+class ReleasesScreen(FactoryScreen):
+    """Release state and the three human release decisions."""
+
+    KEYS = [
+        ("j/k", "move"),
+        ("y", "approve gate"),
+        ("c", "confirm manual item"),
+        ("b", "rollback"),
+        ("esc", "back"),
+    ]
+    BINDINGS = [
+        *FactoryScreen.BINDINGS,
+        Binding("y", "approve", "Approve", show=False),
+        Binding("c", "confirm_item", "Confirm", show=False),
+        Binding("b", "rollback", "Rollback", show=False),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Line(crumb("releases"), id="crumb")
+        with Vertical(classes="panel"):
+            yield OptionList(id="release-table")
+            yield Static(id="release-detail")
+        yield self.keybar()
+
+    def on_mount(self) -> None:
+        self.render_snapshot()
+        self.query_one("#release-table", OptionList).focus()
+
+    def _selected(self) -> dict[str, Any] | None:
+        option = self.query_one("#release-table", OptionList).highlighted_option
+        if not option or option.id == "none":
+            return None
+        return next(
+            (
+                item
+                for item in self.factory.snapshot_data.get("releases", [])
+                if item["id"] == option.id
+            ),
+            None,
+        )
+
+    def render_snapshot(self) -> None:
+        table = self.query_one("#release-table", OptionList)
+        width = self.width_of(table)
+        options = []
+        for item in self.factory.snapshot_data.get("releases", []):
+            title = f"{item['repo']} · {item['kind']}"
+            if item.get("version"):
+                title += f" {item['version']}"
+            left = Text(title, style=r.FG)
+            right = Text(item["status"].replace("_", " "), style=r.DIM)
+            options.append(Option(r.spread(left, right, width), id=item["id"]))
+        set_options(
+            table,
+            options
+            or [Option(Text("No releases.", style=r.DIM), id="none", disabled=True)],
+        )
+        self._render_detail()
+
+    @on(OptionList.OptionHighlighted, "#release-table")
+    def highlight_release(self) -> None:
+        self._render_detail()
+
+    def _render_detail(self) -> None:
+        detail = self.query_one("#release-detail", Static)
+        item = self._selected()
+        if not item:
+            detail.update("")
+            return
+        text = Text()
+        text.append(f"\n{item['commit_sha'][:12]}  ", style=r.DIM)
+        text.append(item["next"], style=r.FG)
+        for stage in item.get("stages", []):
+            if stage["status"] != "not_applicable":
+                text.append(
+                    f"\n{stage['name']:<10} {stage['status'].replace('_', ' ')}",
+                    style=r.MINT if stage["status"] == "passed" else r.DIM,
+                )
+        detail.update(text)
+
+    async def action_approve(self) -> None:
+        item = self._selected()
+        if not item:
+            return
+        gate = {
+            "awaiting_package_approval": "package",
+            "awaiting_promotion_approval": "promote",
+        }.get(item["status"])
+        if not gate:
+            self.notify("This release is not waiting for approval", severity="warning")
+            return
+        await self.factory.confirm_command(
+            "release-approve",
+            f"Approve {gate} for {item['repo']} at {item['commit_sha'][:12]}?",
+            {"release_id": item["id"], "gate": gate},
+        )
+
+    async def action_confirm_item(self) -> None:
+        item = self._selected()
+        if not item:
+            return
+        pending = item.get("manual_remaining", [])
+        if not pending:
+            self.notify("No manual release item remains", severity="warning")
+            return
+        manual = pending[0]
+        await self.factory.confirm_command(
+            "release-confirm",
+            f"Confirm manual release check: {manual}?",
+            {"release_id": item["id"], "item": manual, "evidence": "TUI confirmation"},
+        )
+
+    async def action_rollback(self) -> None:
+        item = self._selected()
+        if not item or not item.get("can_rollback"):
+            self.notify("This release cannot be rolled back", severity="warning")
+            return
+        await self.factory.confirm_command(
+            "release-rollback",
+            f"Roll back released {item['repo']} {item['kind']}?",
+            {"release_id": item["id"]},
+        )
 
 
 class WorkersScreen(FactoryScreen):

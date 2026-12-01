@@ -1,5 +1,16 @@
 # Bootstrap qualification — 2026-09-11
 
+## Google Antigravity CLI adapter — 2026-11-30
+
+The AGY addition has fixture coverage for first-party Gemini API route validation,
+fresh configuration and credential isolation, model/conversation/workspace binding,
+terminal status and usage validation, conservative price estimates, timeout/process
+supervision, version pinning, OCI environment forwarding, and refusal of workspace
+hooks, MCP configuration and plugins. The tests use a local executable fixture and
+no Google credential or inference. They do not qualify an installed AGY binary,
+its tools or sandbox, a Google account/model/processing region, current prices,
+or a complete factory outcome. Those remain explicit live and human gates.
+
 ## Codex container route — 2026-10-23
 
 The local live Compose route now pins Codex CLI 0.164.0 and GPT-6.1 Sol for planner, critic, coder and reviewer. One authorized ChatGPT-subscription probe completed through the real adapter and native JSON event stream. It wrote only the approved source result, could not create a protected `.git` file, did not expose a worker-private marker or any authentication token in the event stream, and the credential guardian erased the temporary `auth.json`. This is live account and transport evidence for the exact route; it is not a completed factory outcome, an assessment of model quality, independent-model review, or proof of subscription billing.

@@ -573,6 +573,9 @@ def controller_projection(
         for release in controller.store.query(
             "SELECT * FROM releases ORDER BY created_at DESC LIMIT 50"
         ):
+            release_pipeline = controller._pipeline_of(release).releases[
+                release["kind"]
+            ]
             stages = {
                 stage["stage"]: stage
                 for stage in controller.store.query(
@@ -623,6 +626,16 @@ def controller_projection(
                             (release["id"],),
                         )
                     ],
+                    "manual_remaining": sorted(
+                        set(release_pipeline.stages["verify"].manual)
+                        - {
+                            item["item"]
+                            for item in controller.store.query(
+                                "SELECT item FROM release_confirmations WHERE release_id=?",
+                                (release["id"],),
+                            )
+                        }
+                    ),
                     "next": controller._next_step_text(release),
                 }
             )

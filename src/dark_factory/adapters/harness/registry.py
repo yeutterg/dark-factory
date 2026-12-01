@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from dark_factory.adapters.harness.antigravity import AntigravityHarness
 from dark_factory.adapters.harness.claude_code import ClaudeCodeHarness
 from dark_factory.adapters.harness.codex import CodexHarness
 from dark_factory.adapters.harness.fake import FakeHarness
@@ -30,6 +31,7 @@ class HarnessAdapter:
     session_paths: tuple[str, ...] = ()
     credential_files: tuple[str, ...] = ()
     immutable_runtime_files: tuple[str, ...] = ()
+    environment_keys: tuple[str, ...] = ()
 
     def binary(self, cfg):
         return cfg.execution.get(self.binary_key, self.binary_default)
@@ -70,6 +72,16 @@ ADAPTERS = {
             credential_resolver=resolve_credential,
             session_paths=("agent/sessions",),
             immutable_runtime_files=("agent/models.json", "agent/settings.json"),
+            environment_keys=("PI_CODING_AGENT_DIR", "PI_OFFLINE", "PI_TELEMETRY"),
+        ),
+        HarnessAdapter(
+            "agy",
+            AntigravityHarness,
+            "agy_binary",
+            "agy",
+            supports_effort=True,
+            immutable_runtime_files=("home/.gemini/antigravity-cli/settings.json",),
+            environment_keys=("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "NO_COLOR"),
         ),
         HarnessAdapter(
             "codex",
@@ -79,6 +91,7 @@ ADAPTERS = {
             supports_effort=True,
             session_paths=("codex-agent/sessions",),
             credential_files=("codex-agent/auth.json",),
+            environment_keys=("CODEX_HOME",),
         ),
         HarnessAdapter(
             "claude-code",
@@ -87,6 +100,19 @@ ADAPTERS = {
             "claude",
             frozenset({"planner", "critic", "reviewer"}),
             supports_effort=True,
+            environment_keys=(
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_TMPDIR",
+                "CLAUDE_CODE_SAFE_MODE",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+                "ENABLE_CLAUDEAI_MCP_SERVERS",
+                "DISABLE_UPDATES",
+                "DISABLE_EXTRA_USAGE_COMMAND",
+                "DISABLE_COMPACT",
+                "CLAUDE_CODE_MAX_RETRIES",
+                "FALLBACK_FOR_ALL_PRIMARY_MODELS",
+            ),
         ),
     )
 }

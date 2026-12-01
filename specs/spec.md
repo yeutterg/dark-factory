@@ -28,6 +28,7 @@ Declare reasonable planning and implementation assumptions in the executive summ
 - Fake harness for tests; qualify Pi against pinned invocation, route binding, geography, credentials, cancellation, usage, and independent review. Binary presence alone is not qualification.
 - Native macOS execution profile for bootstrap.
 - Claude Code subscription OAuth adapter for read-only planning/critique/review: explicit model/effort, isolated credentials, no API fallback, native stream evidence and bounded cancellation. Live route qualification remains separate.
+- Google Antigravity CLI API adapter for pinned Gemini routes: fresh per-attempt configuration, explicit API credential, model/effort/endpoint and pricing, terminal stream evidence, executable-customization refusal and outer environment isolation. Installed CLI and live-route qualification remain separate.
 - Cancellation, timeouts, restart from durable state, archive-before-cleanup.
 - One native dispatch path, independent of the selected CLI harness, that re-acquires unstarted claims after restart; Codex subscription adapter with live isolation qualification pending.
 - Optional original-approval-bound repair/check/review branch; no reset of root budgets or deadlines.
