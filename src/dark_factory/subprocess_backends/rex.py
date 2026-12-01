@@ -1,0 +1,216 @@
+"""Rex server multiplexer backend for observable local/remote agent subprocesses."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from dark_factory.runner import RunnerError
+from dark_factory.subprocess_backends.base import BackendHandle
+from dark_factory.subprocess_backends.shim import supervise_via_multiplexer
+
+
+def _extract_block_id(output: str) -> str:
+    text = output.strip()
+    if not text:
+        return ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            for key in ("block_id", "id"):
+                val = data.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+            block = data.get("block")
+            if isinstance(block, dict):
+                for key in ("id", "block_id"):
+                    val = block.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+    return ""
+
+
+class RexBackend:
+    """Run supervised subprocesses in Rex server blocks via the isolated shim."""
+
+    name = "rex"
+
+    def __init__(
+        self,
+        *,
+        binary: str = "rex",
+        session: str = "dark-factory",
+        server: str = "",
+        window: str = "",
+        autostart: bool = False,
+        keep_open: bool = False,
+    ) -> None:
+        self.binary = binary
+        self.session = session
+        self.server = server
+        self.window = window
+        self.autostart = autostart
+        self.keep_open = keep_open
+
+    def _base_argv(self, *, force_no_autostart: bool = False) -> list[str]:
+        exe = shutil.which(self.binary) or self.binary
+        argv = [exe]
+        if self.server:
+            argv += ["-S", self.server]
+        auto = False if force_no_autostart else self.autostart
+        argv.append(f"--autostart={'true' if auto else 'false'}")
+        return argv
+
+    def _run(
+        self,
+        args: list[str],
+        *,
+        timeout: float = 10.0,
+        force_no_autostart: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [*self._base_argv(force_no_autostart=force_no_autostart), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+
+    def check_health(self) -> dict[str, Any]:
+        exe = shutil.which(self.binary)
+        if not exe:
+            return {
+                "backend": self.name,
+                "available": False,
+                "server_reachable": False,
+                "detail": f"binary {self.binary!r} not found on PATH",
+            }
+        try:
+            proc = self._run(
+                ["server", "status", "--json"],
+                timeout=5.0,
+                force_no_autostart=True,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {
+                "backend": self.name,
+                "available": True,
+                "server_reachable": False,
+                "detail": str(exc),
+            }
+        reachable = proc.returncode == 0
+        detail = (proc.stdout or proc.stderr or "").strip()[:300]
+        return {
+            "backend": self.name,
+            "available": True,
+            "server_reachable": reachable,
+            "server": self.server or "local",
+            "session": self.session,
+            "detail": detail
+            or ("rex server reachable" if reachable else "rex server unavailable"),
+        }
+
+    def _launch(self, shim_argv: list[str], cwd: Path, label: str) -> BackendHandle:
+        if self.session:
+            # Ensure session exists; ignore error if it already exists.
+            self._run(["session", "new", self.session, "--json"], timeout=5.0)
+        args = [
+            "run",
+            "--shell=none",
+            "--focus=false",
+            "--json",
+            "-c",
+            str(cwd),
+            "--label",
+            (label or "dark-factory")[:80],
+        ]
+        if self.session:
+            args += ["-s", self.session]
+        if self.window:
+            args += ["-w", self.window]
+        if self.keep_open:
+            args.append("--keep-open")
+        args += ["--", *shim_argv]
+        proc = self._run(args, timeout=10.0)
+        if proc.returncode != 0:
+            raise RunnerError(
+                f"rex run failed: {(proc.stderr or proc.stdout).strip()[:500]}"
+            )
+        block_id = _extract_block_id(proc.stdout)
+        if not block_id:
+            raise RunnerError("rex run did not return a block identifier")
+        attach = [shutil.which(self.binary) or self.binary]
+        if self.server:
+            attach += ["-S", self.server]
+        attach += ["focus", block_id]
+        return BackendHandle(
+            backend=self.name,
+            target_id=block_id,
+            session=self.session,
+            attach_command=attach,
+        )
+
+    def _is_alive(self, handle: BackendHandle) -> bool:
+        try:
+            proc = self._run(
+                ["block", "inspect", handle.target_id, "--json"],
+                timeout=5.0,
+                force_no_autostart=True,
+            )
+            return proc.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def _close(self, handle: BackendHandle) -> None:
+        self._run(
+            ["block", "close", handle.target_id],
+            timeout=5.0,
+            force_no_autostart=True,
+        )
+
+    def supervise(
+        self,
+        argv,
+        stdin,
+        timeout_seconds,
+        cwd,
+        env,
+        *,
+        max_output_bytes,
+        should_stop=None,
+        on_output=None,
+        on_start=None,
+        on_handle=None,
+        runtime_dir=None,
+        label=None,
+        redactions=None,
+    ):
+        return supervise_via_multiplexer(
+            backend_name=self.name,
+            launch=self._launch,
+            close=self._close,
+            is_alive=self._is_alive,
+            keep_open=self.keep_open,
+            argv=argv,
+            stdin=stdin,
+            timeout_seconds=timeout_seconds,
+            cwd=Path(cwd),
+            env=env,
+            max_output_bytes=max_output_bytes,
+            should_stop=should_stop,
+            on_output=on_output,
+            on_start=on_start,
+            on_handle=on_handle,
+            runtime_dir=runtime_dir,
+            label=label,
+            redactions=redactions,
+        )

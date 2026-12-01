@@ -894,6 +894,7 @@ class ReviewMixin(ControllerCore):
                 "reason": reason,
                 "pause": self.store.get_op("pause"),
                 "drain": self.store.get_op("drain"),
+                "subprocess_backend": self.active_subprocess_backend(),
             },
             "work_items": [
                 dict(r)

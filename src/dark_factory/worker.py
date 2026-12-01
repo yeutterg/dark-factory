@@ -29,6 +29,11 @@ from dark_factory.models import ACTIVE_ATTEMPT
 from dark_factory.redaction import redact
 from dark_factory.runner import CommandRunner, RunnerTimeout
 from dark_factory.store import new_id
+from dark_factory.subprocess_backends.direct import DirectBackend
+from dark_factory.subprocess_backends.registry import (
+    backend_for,
+    normalized_subprocess_config,
+)
 
 HEARTBEAT_SECONDS = 5.0
 
@@ -435,6 +440,19 @@ class Worker:
                 )
                 prompt = self._context(claimed, prepared.workspace, restored)
                 (runtime / "prompt.txt").write_text(prompt)
+                sub_cfg = normalized_subprocess_config(
+                    claimed["inputs"].get("subprocess") or self.cfg.subprocess
+                )
+                subprocess_backend = backend_for(sub_cfg)
+
+                def on_handle(handle):
+                    result["subprocess"] = handle.to_dict()
+                    self.store.audit(
+                        self.worker_id,
+                        "attempt.subprocess",
+                        {"attempt_id": attempt_id, **handle.to_dict()},
+                    )
+
                 extra = {
                     "role": role,
                     "route": route,
@@ -448,6 +466,10 @@ class Worker:
                     "budget_cents": spec["budget_cents"],
                     "resume_session": _resume_session(resume_archive, resume),
                     "on_start": on_start,
+                    "on_handle": on_handle,
+                    "subprocess_backend": subprocess_backend,
+                    "label": f"{attempt_id}:{role}",
+                    "redactions": redactions,
                     "checks": snapshot["source"]["checks"],
                     "criteria": json.loads(claimed["work_item"]["plan_json"])
                     .get("proposal", {})
@@ -708,7 +730,21 @@ class Worker:
                             f"{stage_name} requests network the runner does not grant"
                         )
                     stage_prefix = prefix
-                    if live:
+                    stage_recipe = (
+                        claimed["inputs"].get("stage_environments") or {}
+                    ).get(stage_name)
+                    if stage_recipe:
+                        stage_env = environment_for(
+                            self.cfg.state_dir / "workspaces", stage_recipe
+                        )
+                        stage_prefix = stage_env.prefix(
+                            prepared,
+                            runtime / f"{stage_name}-sandbox",
+                            network=bool(stage.get("network")),
+                            writable=["."],
+                            protected=snapshot["source"].get("protected_paths", []),
+                        )
+                    elif live:
                         stage_prefix = self.env.prefix(
                             prepared,
                             runtime / f"{stage_name}-sandbox",
@@ -733,6 +769,23 @@ class Worker:
                         cache_env[
                             "FACTORY_CACHE_" + cache.upper().replace("-", "_")
                         ] = str(cache_path)
+                    sub_cfg = normalized_subprocess_config(
+                        claimed["inputs"].get("subprocess") or self.cfg.subprocess
+                    )
+                    check_backend = (
+                        backend_for(sub_cfg)
+                        if sub_cfg["scope"] == "attempts"
+                        else DirectBackend()
+                    )
+
+                    def on_check_handle(handle):
+                        result["subprocess"] = handle.to_dict()
+                        self.store.audit(
+                            self.worker_id,
+                            "attempt.subprocess",
+                            {"attempt_id": attempt_id, **handle.to_dict()},
+                        )
+
                     for argv in stage["steps"]:
                         metrics_path = out_dir / "metrics.json"
                         metrics_path.unlink(missing_ok=True)
@@ -741,7 +794,9 @@ class Worker:
                             raise RunnerTimeout("check step ran out of time")
                         began = time.monotonic()
                         code, stdout, stderr = CommandRunner(
-                            prepared.workspace, self.cfg.max_output_bytes
+                            prepared.workspace,
+                            self.cfg.max_output_bytes,
+                            backend=check_backend,
                         ).supervise(
                             stage_prefix + argv,
                             b"",
@@ -764,6 +819,10 @@ class Worker:
                             },
                             should_stop=stopped,
                             on_start=on_start,
+                            on_handle=on_check_handle,
+                            runtime_dir=runtime,
+                            label=f"{attempt_id}:{stage_name}",
+                            redactions=redactions,
                         )
                         result["stages"].append(
                             {
@@ -791,6 +850,23 @@ class Worker:
                             break
                     if not ok:
                         break
+                sub_cfg = normalized_subprocess_config(
+                    claimed["inputs"].get("subprocess") or self.cfg.subprocess
+                )
+                canonical_backend = (
+                    backend_for(sub_cfg)
+                    if sub_cfg["scope"] == "attempts"
+                    else DirectBackend()
+                )
+
+                def on_canonical_handle(handle):
+                    result["subprocess"] = handle.to_dict()
+                    self.store.audit(
+                        self.worker_id,
+                        "attempt.subprocess",
+                        {"attempt_id": attempt_id, **handle.to_dict()},
+                    )
+
                 for cid in snapshot["source"]["checks"] if ok else []:
                     binding = snapshot["bindings"][cid]
                     for path, expected in binding["files"].items():
@@ -819,7 +895,9 @@ class Worker:
                     if left <= 0:
                         raise RunnerTimeout("check step ran out of time")
                     code, stdout, stderr = CommandRunner(
-                        prepared.workspace, self.cfg.max_output_bytes
+                        prepared.workspace,
+                        self.cfg.max_output_bytes,
+                        backend=canonical_backend,
                     ).supervise(
                         prefix + argv,
                         b"",
@@ -835,6 +913,10 @@ class Worker:
                         env,
                         should_stop=stopped,
                         on_start=on_start,
+                        on_handle=on_canonical_handle,
+                        runtime_dir=runtime,
+                        label=f"{attempt_id}:{cid}",
+                        redactions=redactions,
                     )
                     record = {
                         "command": cid,

@@ -259,7 +259,11 @@ class ClaudeCodeHarness(StreamingCliHarness):
                 remaining = extra["timeout_seconds"] - (time.monotonic() - started)
                 if remaining <= 0:
                     raise TimeoutError("Claude attempt timed out during authentication")
-                code, _, stderr = runner.supervise(
+                code, _, stderr = CommandRunner(
+                    workspace,
+                    extra["max_output_bytes"],
+                    backend=extra.get("subprocess_backend"),
+                ).supervise(
                     argv,
                     prompt.encode(),
                     remaining,
@@ -268,6 +272,10 @@ class ClaudeCodeHarness(StreamingCliHarness):
                     should_stop=self._cancel.is_set,
                     on_output=lines,
                     on_start=extra.get("on_start"),
+                    on_handle=extra.get("on_handle"),
+                    runtime_dir=runtime,
+                    label=extra.get("label"),
+                    redactions=extra.get("redactions"),
                 )
                 lines.flush()
                 if not initialized or not session_id or terminal is None:

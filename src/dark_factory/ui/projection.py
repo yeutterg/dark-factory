@@ -685,5 +685,6 @@ def controller_projection(
                 "windows": [window.__dict__ for window in controller.cfg.windows],
                 "people": controller.cfg.humans,
                 "task_supervisor": controller.cfg.task_supervisor,
+                "subprocess": controller.subprocess_backend_status(),
             },
         }

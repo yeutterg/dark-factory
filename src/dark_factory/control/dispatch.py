@@ -39,6 +39,58 @@ class DispatchMixin(ControllerCore):
     def undrain(self, actor):
         self.store.set_op("drain", "off", actor)
 
+    def active_subprocess_backend(self) -> str:
+        from dark_factory.subprocess_backends.base import BACKEND_NAMES
+
+        override = self.store.get_op("subprocess_backend", "")
+        if override in BACKEND_NAMES:
+            return override
+        return self.cfg.subprocess["backend"]
+
+    def subprocess_backend_status(self) -> dict:
+        from dark_factory.subprocess_backends.registry import all_backend_health
+
+        cfg = self.cfg.subprocess
+        return {
+            "active": self.active_subprocess_backend(),
+            "configured": cfg["backend"],
+            "scope": cfg["scope"],
+            "keep_open": cfg["keep_open"],
+            "backends": all_backend_health(cfg),
+        }
+
+    def set_subprocess_backend(self, backend: str, actor: str) -> dict:
+        """Switch the active subprocess backend for future attempts (operator-only)."""
+        from dark_factory.subprocess_backends.base import BACKEND_NAMES
+        from dark_factory.subprocess_backends.registry import backend_for
+
+        if backend not in BACKEND_NAMES:
+            raise ControllerError(
+                "subprocess backend must be 'direct', 'herdr', or 'rex'"
+            )
+        cfg = self.cfg.subprocess
+        health = backend_for(cfg, override=backend).check_health()
+        if not health.get("available"):
+            raise ControllerError(
+                f"cannot switch to {backend}: {health.get('detail', 'binary unavailable')}"
+            )
+        if (
+            backend != "direct"
+            and not health.get("server_reachable")
+            and not (backend == "rex" and cfg["rex"].get("autostart"))
+        ):
+            raise ControllerError(
+                f"cannot switch to {backend}: {health.get('detail', 'server unreachable')}"
+            )
+        previous = self.active_subprocess_backend()
+        self.store.set_op("subprocess_backend", backend, actor)
+        self.store.audit(
+            actor,
+            "subprocess_backend.switch",
+            {"from": previous, "to": backend},
+        )
+        return self.subprocess_backend_status()
+
     def dispatch_allowed(self):
         if self.store.get_op("pause") == "on":
             return False, "paused"
@@ -217,6 +269,7 @@ class DispatchMixin(ControllerCore):
                     else self.cfg.routes[self.cfg.role_routes["coder"]].environment
                 )
                 required.add("environment:" + environment)
+                stage_environments: dict[str, dict] = {}
                 if job["kind"] == "check":
                     pipeline = snapshot.get("pipeline") or {}
                     wanted = {
@@ -225,11 +278,20 @@ class DispatchMixin(ControllerCore):
                         for label in stage["labels"]
                     }
                     required |= wanted
-                    if any(
-                        stage.get("environment") and stage["environment"] != environment
-                        for stage in pipeline.get("change", {}).values()
-                        if not stage.get("not_applicable")
-                    ):
+                    missing_stage_env = False
+                    for stage_name, stage in pipeline.get("change", {}).items():
+                        if stage.get("not_applicable"):
+                            continue
+                        stage_env_name = stage.get("environment")
+                        if stage_env_name:
+                            if stage_env_name not in self.cfg.environments:
+                                missing_stage_env = True
+                                break
+                            required.add("environment:" + stage_env_name)
+                            stage_environments[stage_name] = self.cfg.environments[
+                                stage_env_name
+                            ]
+                    if missing_stage_env:
                         continue
                     if any(
                         stage.get("network")
@@ -278,11 +340,16 @@ class DispatchMixin(ControllerCore):
                     "project_id": self.cfg.project_id,
                     "lease_seconds": self.cfg.lease_seconds(worker_id),
                     "environment": self.cfg.environments.get(environment),
+                    "stage_environments": stage_environments,
                     "requested_labels": requested_labels,
                     "runner_policy": {
                         "allow_network": self.cfg.workers.get(worker_id, {}).get(
                             "allow_network", worker_id not in self.cfg.workers
                         )
+                    },
+                    "subprocess": {
+                        **self.cfg.subprocess,
+                        "backend": self.active_subprocess_backend(),
                     },
                 }
                 if external:

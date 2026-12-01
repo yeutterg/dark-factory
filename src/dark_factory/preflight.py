@@ -78,6 +78,30 @@ def inspect_configuration(cfg):
     checks.append(
         {"name": "roles", "passed": not missing_roles, "missing": missing_roles}
     )
+    from dark_factory.subprocess_backends.registry import backend_for
+
+    sub_cfg = cfg.subprocess
+    sub_health = backend_for(sub_cfg).check_health()
+    sub_ok = bool(
+        sub_health.get("available")
+        and (
+            sub_health.get("server_reachable")
+            or sub_cfg["backend"] == "direct"
+            or (sub_cfg["backend"] == "rex" and sub_cfg["rex"].get("autostart"))
+        )
+    )
+    checks.append(
+        {
+            "name": "subprocess-backend",
+            "passed": sub_ok,
+            "details": sub_health,
+            **(
+                {}
+                if sub_ok
+                else {"reason": sub_health.get("detail", "backend unavailable")}
+            ),
+        }
+    )
     live = any(route.evidence_kind == "live" for route in cfg.routes.values())
     if live:
         checks.append(

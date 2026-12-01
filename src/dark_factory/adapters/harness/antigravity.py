@@ -261,7 +261,9 @@ class AntigravityHarness(StreamingCliHarness):
             lines = JsonLines(handle)
             try:
                 code, _, stderr = CommandRunner(
-                    workspace, extra["max_output_bytes"]
+                    workspace,
+                    extra["max_output_bytes"],
+                    backend=extra.get("subprocess_backend"),
                 ).supervise(
                     argv,
                     stdin,
@@ -271,6 +273,10 @@ class AntigravityHarness(StreamingCliHarness):
                     should_stop=self._cancel.is_set,
                     on_output=lines,
                     on_start=extra.get("on_start"),
+                    on_handle=extra.get("on_handle"),
+                    runtime_dir=runtime,
+                    label=extra.get("label"),
+                    redactions=extra.get("redactions"),
                 )
                 lines.flush()
                 error = parse_error

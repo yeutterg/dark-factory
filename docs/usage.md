@@ -202,6 +202,43 @@ default_route = "coder-route"
 Keep remediation disabled until the separate-checkout live qualification has
 covered an applied fix, a reasoned decline, a failed fix, and early acceptance.
 
+### Subprocess runner backends (`direct`, `herdr`, `rex`)
+
+By default, agent harnesses and verification checks run as direct isolated
+process groups (`backend = "direct"`). Operators can optionally host attempt
+subprocesses inside **Herdr** (`herdr server`) panes or **Rex** (`rex server`)
+blocks so live runs are observable without weakening isolation or leaking
+credentials into CLI arguments or scrollback:
+
+```toml
+[execution.subprocess]
+backend = "direct"   # "direct" | "herdr" | "rex"
+scope = "attempts"   # "attempts" (harnesses + checks) | "harnesses"
+keep_open = false    # auto-close panes/blocks when an attempt ends
+
+[execution.subprocess.herdr]
+binary = "herdr"
+session = "dark-factory"
+workspace = "dark-factory"
+
+[execution.subprocess.rex]
+binary = "rex"
+session = "dark-factory"
+server = ""          # optional Rex host label or address
+autostart = false
+```
+
+Inspect backend health or switch backends for future attempts at any time from
+the CLI, Web UI, or TUI settings (operator-only; in-flight attempts finish on
+the backend they started with):
+
+```bash
+dark-factory --config factory.toml subprocess-backend
+dark-factory --config factory.toml subprocess-backend herdr --actor greg
+dark-factory --config factory.toml subprocess-backend rex --actor greg
+dark-factory --config factory.toml subprocess-backend direct --actor greg
+```
+
 ### Evidence-driven quality observer
 
 The optional per-repository quality observer turns agent history into a bounded

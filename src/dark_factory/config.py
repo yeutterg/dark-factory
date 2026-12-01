@@ -319,6 +319,14 @@ class FactoryConfig:
         return self.execution.get("max_seconds", DEFAULT_MAX_SECONDS)
 
     @property
+    def subprocess(self) -> dict[str, Any]:
+        from dark_factory.subprocess_backends.registry import (
+            normalized_subprocess_config,
+        )
+
+        return normalized_subprocess_config(self.execution.get("subprocess"))
+
+    @property
     def humans(self) -> list[str]:
         return self._table("operators").get("humans", [])
 
@@ -1352,58 +1360,19 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     for name in gate.get("repositories", []):
         if name not in repositories:
             raise ConfigError("gate.repositories must be configured repositories")
-    remediation = raw.get("remediation", {})
-    if not isinstance(remediation, dict):
-        raise ConfigError("remediation must be a table")
-    _fields(
-        remediation,
-        {
-            "enabled",
-            "max_passes",
-            "wait_timeout_seconds",
-            "poll_interval_seconds",
-            "required_reviewers",
-            "default_route",
-        },
-        "remediation",
+    from dark_factory.config_validators import (
+        validate_remediation_table,
+        validate_subprocess_table,
     )
-    if "enabled" in remediation:
-        _require(remediation, "enabled", bool)
-    if _integer(remediation, "max_passes", 2, 0) > 2:
-        raise ConfigError("remediation.max_passes must be <= 2")
-    _integer(remediation, "wait_timeout_seconds", 900, 0)
-    _integer(remediation, "poll_interval_seconds", 30, 1)
-    req_reviewers = remediation.get("required_reviewers", [])
-    if not isinstance(req_reviewers, list) or not all(
-        isinstance(r, str) and r.strip() for r in req_reviewers
-    ):
-        raise ConfigError("remediation.required_reviewers must be a list of names")
-    if any(
-        not re.fullmatch(
-            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?", r
-        )
-        for r in req_reviewers
-    ):
-        raise ConfigError("remediation.required_reviewers contains an invalid bot name")
-    default_remediator = remediation.get("default_route")
-    if default_remediator is not None:
-        if not isinstance(default_remediator, str) or default_remediator not in routes:
-            raise ConfigError("remediation.default_route must name a configured route")
-        from dark_factory.adapters.harness.registry import adapter_for as _adapter_for
 
-        remediator_route = routes[default_remediator]
-        if "coder" not in _adapter_for(remediator_route.harness).roles:
-            raise ConfigError("remediation.default_route harness must support coding")
-        is_sim_fake = (
-            remediator_route.harness == "fake"
-            and remediator_route.evidence_kind == "simulation"
-        )
-        if remediator_route.role != "coder" and not is_sim_fake:
-            raise ConfigError("remediation.default_route must be a coder route")
-    if remediation.get("enabled", False) and not req_reviewers:
-        raise ConfigError(
-            "remediation.required_reviewers is required when remediation is enabled"
-        )
+    validate_remediation_table(
+        raw,
+        routes,
+        error_cls=ConfigError,
+        fields_fn=_fields,
+        require_fn=_require,
+        integer_fn=_integer,
+    )
     disk = raw.get("disk", {})
     if not isinstance(disk, dict):
         raise ConfigError("disk must be a table")
@@ -1429,10 +1398,15 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         raise ConfigError("execution must be a table")
     _fields(
         execution,
-        {"max_seconds"},
+        {"max_seconds", "subprocess"},
         "execution",
     )
     _integer(execution, "max_seconds", DEFAULT_MAX_SECONDS, 1)
+    validate_subprocess_table(
+        execution,
+        error_cls=ConfigError,
+        fields_fn=_fields,
+    )
     for route in routes.values():
         from dark_factory.adapters.harness.registry import adapter_for
 

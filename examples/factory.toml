@@ -71,3 +71,16 @@ timeout_seconds = 30
 [prompts]
 # omit roles to use packaged defaults
 # remediator = "prompts/remediator.md"
+
+# Optional subprocess runner backend ("direct", "herdr", or "rex").
+# [execution.subprocess]
+# backend = "direct"
+# scope = "attempts"
+# keep_open = false
+# [execution.subprocess.herdr]
+# session = "dark-factory"
+# workspace = "dark-factory"
+# [execution.subprocess.rex]
+# session = "dark-factory"
+# server = ""
+# autostart = false

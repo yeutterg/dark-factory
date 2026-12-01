@@ -257,7 +257,11 @@ class PiHarness(StreamingCliHarness):
 
             lines = JsonLines(handle)
             try:
-                runner = CommandRunner(workspace, extra["max_output_bytes"])
+                runner = CommandRunner(
+                    workspace,
+                    extra["max_output_bytes"],
+                    backend=extra.get("subprocess_backend"),
+                )
                 # The brief travels on stdin: it can exceed argv limits and must
                 # not be visible in the process table.
                 code, stdout, stderr = runner.supervise(
@@ -269,6 +273,10 @@ class PiHarness(StreamingCliHarness):
                     should_stop=self._cancel.is_set,
                     on_output=lines,
                     on_start=extra.get("on_start"),
+                    on_handle=extra.get("on_handle"),
+                    runtime_dir=runtime,
+                    label=extra.get("label"),
+                    redactions=extra.get("redactions"),
                 )
                 lines.flush()
                 error = parse_error or (

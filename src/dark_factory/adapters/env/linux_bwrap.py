@@ -168,6 +168,27 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
     return argv
 
 
+BLOCKED_SANDBOX_ENV = frozenset(
+    {
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "DARK_FACTORY_OPERATOR_TOKEN",
+        "DARK_FACTORY_WORKER_TOKEN",
+        "DARK_FACTORY_CONTRIBUTOR_TOKEN",
+        "DOCKER_HOST",
+    }
+)
+
+
+def sanitized_sandbox_env(env: dict[str, str]) -> dict[str, str]:
+    """Strip host controller/tracker/docker/signing variables before execing bwrap."""
+    return {
+        k: v
+        for k, v in env.items()
+        if k not in BLOCKED_SANDBOX_ENV and "SIGNING" not in k.upper()
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--factory-policy", required=True)
@@ -186,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         command = command[1:]
     invocation = sandbox_command(policy, command)
     apply_limits(policy)
-    os.execvpe(invocation[0], invocation, os.environ)
+    os.execvpe(invocation[0], invocation, sanitized_sandbox_env(dict(os.environ)))
     return 2
 
 

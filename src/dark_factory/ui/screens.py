@@ -1467,15 +1467,25 @@ class SettingsScreen(FactoryScreen):
     KEYS = [
         ("j/k h/l", "move"),
         ("↹", "section"),
+        ("b", "switch backend"),
         ("↵", "edit"),
         ("⌃r", "check + reload"),
         ("esc", "back"),
     ]
-    SECTIONS = ("machines", "agents", "repos", "budgets", "schedule", "people")
+    SECTIONS = (
+        "machines",
+        "agents",
+        "repos",
+        "budgets",
+        "schedule",
+        "subprocess",
+        "people",
+    )
     BINDINGS = [
         *FactoryScreen.BINDINGS,
         Binding("h", "column(-1)", show=False),
         Binding("l", "column(1)", show=False),
+        Binding("b", "cycle_backend", "Switch subprocess backend", show=False),
         Binding("e", "edit", show=False),
         Binding("ctrl+r", "reload", "Reload config", show=False),
     ]
@@ -1537,6 +1547,9 @@ class SettingsScreen(FactoryScreen):
             "repos": str(len(settings.get("repositories", []))),
             "budgets": r.money(budgets.get("root_cents", 0)),
             "schedule": str(len(settings.get("windows", [])) or "always"),
+            "subprocess": str(
+                (settings.get("subprocess") or {}).get("active", "direct")
+            ),
             "people": str(len(settings.get("people", []))),
         }
         nav = self.query_one("#sections", OptionList)
@@ -1651,6 +1664,41 @@ class SettingsScreen(FactoryScreen):
                     r.section("schedule", "when work may start", width=width),
                     Text(""),
                     out or Text("any time", style=r.FG),
+                )
+            )
+        elif name == "subprocess":
+            sub = settings.get("subprocess") or {}
+            out = Text()
+            out.append(f"active: {sub.get('active', 'direct')}\n", style=r.MINT)
+            out.append(
+                f"configured: {sub.get('configured', 'direct')} · "
+                f"scope: {sub.get('scope', 'attempts')} · "
+                f"keep_open: {sub.get('keep_open', False)}\n\n",
+                style=r.DIM,
+            )
+            for backend_name in ("direct", "herdr", "rex"):
+                info = (sub.get("backends") or {}).get(backend_name, {})
+                state = (
+                    "ready"
+                    if info.get("server_reachable")
+                    else "offline"
+                    if info.get("available")
+                    else "missing"
+                )
+                mark = "› " if backend_name == sub.get("active") else "  "
+                out.append(
+                    f"{mark}{backend_name:<8} {state:<8} {info.get('detail', '')}\n",
+                    style=r.FG if backend_name == sub.get("active") else r.DIM,
+                )
+            detail.update(
+                Group(
+                    r.section(
+                        "subprocess",
+                        "where agent and check subprocesses run (press b to switch)",
+                        width=width,
+                    ),
+                    Text(""),
+                    out,
                 )
             )
         else:
@@ -1805,6 +1853,28 @@ class SettingsScreen(FactoryScreen):
             "reload",
             "Check factory.toml and use it for new work? An invalid file is "
             "rejected and the current settings stay.",
+        )
+
+    async def action_cycle_backend(self) -> None:
+        order = ("direct", "herdr", "rex")
+        sub = self._settings().get("subprocess") or {}
+        current = sub.get("active", "direct")
+        backends = sub.get("backends") or {}
+        idx = order.index(current) if current in order else 0
+        # Pick the next reachable backend (or next in order so error explains why).
+        choices = [order[(idx + i) % len(order)] for i in range(1, len(order) + 1)]
+        target = next(
+            (
+                name
+                for name in choices
+                if name != current and backends.get(name, {}).get("server_reachable")
+            ),
+            choices[0],
+        )
+        await self.factory.confirm_command(
+            "subprocess-backend",
+            f"Switch subprocess backend from {current} to {target} for future attempts?",
+            {"backend": target},
         )
 
 

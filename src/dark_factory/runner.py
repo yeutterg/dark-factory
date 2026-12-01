@@ -4,11 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import selectors
-import signal
 import subprocess
-import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +28,22 @@ class OutputLimitExceeded(RunnerError):
 
 
 class CommandRunner:
-    def __init__(self, workdir: Path, max_output_bytes: int = 2_000_000) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        max_output_bytes: int = 2_000_000,
+        backend: Any | None = None,
+    ) -> None:
         self.workdir = Path(workdir)
         self.max_output_bytes = max_output_bytes
+        self._backend = backend
+
+    def _get_backend(self) -> Any:
+        if self._backend is not None:
+            return self._backend
+        from dark_factory.subprocess_backends.direct import DirectBackend
+
+        return DirectBackend()
 
     def run_json(
         self,
@@ -52,8 +61,16 @@ class CommandRunner:
         merged = os.environ.copy()
         if env:
             merged.update(env)
-        code, stdout, stderr = self.supervise(
-            argv, stdin, timeout_seconds, self.workdir, merged
+        # Controller JSON adapters always execute directly, never inside a user multiplexer.
+        from dark_factory.subprocess_backends.direct import DirectBackend
+
+        code, stdout, stderr = DirectBackend().supervise(
+            argv,
+            stdin,
+            timeout_seconds,
+            self.workdir,
+            merged,
+            max_output_bytes=self.max_output_bytes,
         )
         if code != 0:
             err = stderr.decode("utf-8", errors="replace")[-2000:]
@@ -76,79 +93,27 @@ class CommandRunner:
         should_stop=None,
         on_output=None,
         on_start=None,
+        on_handle=None,
+        runtime_dir=None,
+        label=None,
+        redactions=None,
     ):
-        """Run argv in its own process group with bounded time and output.
-
-        The whole group is killed before returning or raising, so descendants
-        cannot outlive the call.
-        """
-        if not argv or not all(isinstance(x, str) for x in argv):
-            raise RunnerError("argv must be a non-empty list of strings")
-        if timeout_seconds <= 0 or self.max_output_bytes <= 0:
-            raise RunnerError("time and output limits must be positive")
-        # A file for stdin avoids deadlock while draining both output pipes.
-        with (
-            tempfile.TemporaryFile() as request,
-            selectors.DefaultSelector() as selector,
-        ):
-            request.write(stdin)
-            request.seek(0)
-            proc = subprocess.Popen(
-                argv,
-                stdin=request,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=cwd,
-                env=env,
-                start_new_session=True,
-            )
-            chunks = {"stdout": bytearray(), "stderr": bytearray()}
-            deadline = time.monotonic() + timeout_seconds
-            total = 0
-            try:
-                if on_start:
-                    on_start(proc.pid)
-                for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
-                    os.set_blocking(stream.fileno(), False)
-                    selector.register(stream, selectors.EVENT_READ, name)
-                while selector.get_map() or proc.poll() is None:
-                    if should_stop and should_stop():
-                        raise RunnerCancelled("command cancelled")
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise RunnerTimeout(
-                            f"command timed out after {timeout_seconds}s"
-                        )
-                    for key, _ in selector.select(min(remaining, 0.1)):
-                        data = os.read(key.fileobj.fileno(), 65536)
-                        if not data:
-                            selector.unregister(key.fileobj)
-                            continue
-                        total += len(data)
-                        if total > self.max_output_bytes:
-                            raise OutputLimitExceeded(
-                                "stdout/stderr exceeded output limit"
-                            )
-                        chunks[key.data].extend(data)
-                        if on_output:
-                            on_output(key.data, data)
-                return proc.wait(), bytes(chunks["stdout"]), bytes(chunks["stderr"])
-            finally:
-                # Descendants must not survive a timeout, cancellation or parent exit.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except PermissionError:
-                    # A very short command can be reaped and its numeric process
-                    # group reused before this cleanup runs. Never signal a group
-                    # we can no longer prove belongs to the completed child. A
-                    # live owned child must still be killable or cleanup fails.
-                    if proc.poll() is None:
-                        raise
-                proc.wait()
-                proc.stdout.close()
-                proc.stderr.close()
+        """Run argv with bounded time, output, and guaranteed descendant teardown."""
+        return self._get_backend().supervise(
+            argv,
+            stdin,
+            timeout_seconds,
+            cwd,
+            env,
+            max_output_bytes=self.max_output_bytes,
+            should_stop=should_stop,
+            on_output=on_output,
+            on_start=on_start,
+            on_handle=on_handle,
+            runtime_dir=runtime_dir,
+            label=label,
+            redactions=redactions,
+        )
 
 
 def process_identity(pid) -> str:

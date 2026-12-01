@@ -445,6 +445,16 @@ COMMANDS: dict[str, OperatorCommand] = {
             lambda c, p, a: {"reloaded": c.reload(a)},
             render=lambda result: (None, 0 if result["reloaded"] else 2),
         ),
+        OperatorCommand(
+            "subprocess-backend",
+            lambda c, p, a: (
+                c.set_subprocess_backend(p["backend"], a)
+                if p.get("backend")
+                else c.subprocess_backend_status()
+            ),
+            ("backend",),
+            render=_pretty,
+        ),
     )
 }
 

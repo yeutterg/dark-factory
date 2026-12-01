@@ -93,3 +93,24 @@ def test_bwrap_driver_rejects_nonsense_limits(tmp_path: Path) -> None:
     item["limits"] = {"pids": 0}
     with pytest.raises(ValueError, match="positive"):
         sandbox_command(item, ["/bin/true"])
+
+
+def test_bwrap_driver_scrubs_controller_and_signing_env(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dark_factory.adapters.env import linux_bwrap
+
+    clean = linux_bwrap.sanitized_sandbox_env(
+        {
+            "PATH": "/usr/bin",
+            "GH_TOKEN": "ghp_secret",
+            "GITHUB_TOKEN": "github_pat_secret",
+            "DARK_FACTORY_OPERATOR_TOKEN": "op-secret",
+            "DARK_FACTORY_WORKER_TOKEN": "wk-secret",
+            "DARK_FACTORY_CONTRIBUTOR_TOKEN": "co-secret",
+            "DOCKER_HOST": "unix:///var/run/docker.sock",
+            "RELEASE_SIGNING_KEY": "pem",
+            "SAFE_VAR": "ok",
+        }
+    )
+    assert clean == {"PATH": "/usr/bin", "SAFE_VAR": "ok"}

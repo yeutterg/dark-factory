@@ -369,6 +369,12 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument(
         "--issues-json", help="optional issues file; default uses a fixture"
     )
+    p_sub = sub.add_parser(
+        "subprocess-backend",
+        help="Show or switch the subprocess runner backend (direct, herdr, rex)",
+    )
+    p_sub.add_argument("backend", nargs="?", choices=["direct", "herdr", "rex"])
+    p_sub.add_argument("--actor", default="operator")
     return parser
 
 

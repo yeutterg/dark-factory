@@ -105,3 +105,10 @@ Implementation authority remains the [specification](spec.md) and [constitution]
 - [x] #31 progress, checkpoints, checks, time and budget are projected independently of heartbeat; unattended quiet-work and repeated-interruption soak outcomes are bounded.
 - [x] #32 optional model-pinned Jev-compatible criterion completeness runs in non-blocking shadow mode with evidence digests, cost accounting and comparison reporting.
 - [x] #33 the distributed qualification moves unique work from worker A to worker B, reaches independent review once and fences A's late result without changing the candidate.
+
+## Agent-handoff remediation & switchable subprocess backends
+
+- [x] Phases 0–5 code and automated tests for agent-handoff pipeline and bounded PR remediation (constitution 1.4.0, route pinning, `is_write_role` across Pi/Codex/worker/cleanup, GraphQL review threads with cross-SHA dedupe/reopen, wait phases, early acceptance across CLI/TUI/Web UI/Packet 2).
+- [x] Switchable subprocess execution backends (`direct`, `herdr`, `rex` server) with isolated runner shim, auto-close default, secret redaction, preflight diagnostics, and operator-only CLI/TUI/Web UI switching.
+- [x] Bubblewrap controller/signing environment scrubbing and approved stage-level pipeline environment resolution.
+- [ ] Separate-checkout live qualification across Pi, Codex, and AGY (applied fix, reasoned decline, failed fix, early acceptance, and live `herdr`/`rex` runs) before enabling `[remediation]` and marking `specs/agent-handoff-pipeline.md` implemented.
