@@ -123,7 +123,7 @@ class ResultsMixin(ControllerCore):
             ok = False
             error = "attempt spending exceeded reserved limit"
             settled_by_policy = True
-        if ok and job["kind"] == "implement":
+        if ok and job["kind"] in {"implement", "remediate"}:
             candidate = result.get("candidate", {})
             if not candidate.get("commit") or candidate.get("scope_violations"):
                 ok = False
@@ -263,6 +263,23 @@ class ResultsMixin(ControllerCore):
             WHERE id=?""",
             (attempt["worker_id"], attempt["worker_id"]),
         )
+        if job["kind"] == "remediate":
+            pass_id = json.loads(job["spec_json"]).get("remediation_pass_id")
+            if pass_id:
+                new_sha = (
+                    result.get("candidate", {}).get("commit") if ok else None
+                )
+                self.store.execute(
+                    "UPDATE remediation_passes SET status=?,new_sha=?,attempt_id=?,dispositions_json=?,completed_at=? WHERE id=?",
+                    (
+                        status,
+                        new_sha,
+                        attempt_id,
+                        json.dumps(result.get("dispositions", [])),
+                        now_iso(),
+                        pass_id,
+                    ),
+                )
         if ok and job["kind"] == "plan":
             packet = json.loads(root["plan_json"])
             packet["proposal"] = parsed
@@ -278,7 +295,13 @@ class ResultsMixin(ControllerCore):
                 "UPDATE work_items SET critique_json=?,packet_json=?,status='awaiting_approval',presentation_stage='Plan' WHERE id=?",
                 (json.dumps(parsed), json.dumps(packet), root["id"]),
             )
-        elif ok and job["kind"] == "review":
+        elif ok and (
+            job["kind"] == "review"
+            or (
+                job["kind"] == "check"
+                and json.loads(job["spec_json"]).get("remediation_check")
+            )
+        ):
             for optional in self.jobs(root["id"]):
                 if optional["status"] == "standby":
                     self.store.execute(

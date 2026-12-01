@@ -150,8 +150,12 @@ class Worker:
                     "from the beginning."
                 ),
             }
-        if kind in {"check", "review"}:
+        if kind in {"check", "review", "remediate"}:
             common["candidate"] = json.loads(root["candidate_commits"])
+        if kind == "remediate":
+            rem = claimed["inputs"].get("remediation", {})
+            common["remediation_pass"] = rem.get("pass_number", 1)
+            common["remediation_findings"] = rem.get("findings", [])
         if kind == "review":
             candidate = common["candidate"][root["repo"]]
             candidate_result = json.loads(
@@ -338,7 +342,7 @@ class Worker:
             )
             if resume_archive:
                 artifacts.verify(resume_archive)
-            if job["kind"] in {"check", "review"} or spec.get("repair"):
+            if job["kind"] in {"check", "review", "remediate"} or spec.get("repair"):
                 if not candidate:
                     raise RuntimeError("candidate input missing")
                 artifacts.verify(self.store.resolve_path(candidate["archive"]))
@@ -386,7 +390,7 @@ class Worker:
                     runtime,
                     network=bool(role),
                     writable=snapshot["source"]["allowed_paths"]
-                    if role == "coder"
+                    if role in {"coder", "remediator"}
                     else (["."] if not role else []),
                     protected=snapshot["source"].get("protected_paths", []),
                     readable_files=readable_files,
@@ -616,6 +620,30 @@ class Worker:
                                         "error": str(exc)[:500],
                                     },
                                 )
+                    result["candidate"] = capture(
+                        prepared.workspace,
+                        snapshot["base"],
+                        snapshot["source"]["allowed_paths"],
+                        snapshot["source"].get("protected_paths", []),
+                        snapshot["source"].get("diff_limits"),
+                    )
+                    if result["candidate"]["scope_violations"]:
+                        ok = False
+                        error = "protected or out-of-scope changes: " + str(
+                            result["candidate"]["scope_violations"]
+                        )
+                elif job["kind"] == "remediate":
+                    try:
+                        report = json.loads(output)
+                    except ValueError:
+                        report = {}
+                    dispositions = (
+                        report.get("dispositions", [])
+                        if isinstance(report, dict)
+                        and isinstance(report.get("dispositions"), list)
+                        else []
+                    )
+                    result["dispositions"] = dispositions
                     result["candidate"] = capture(
                         prepared.workspace,
                         snapshot["base"],

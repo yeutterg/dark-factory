@@ -12,6 +12,7 @@ from typing import Any
 from dark_factory.adapters.git.local import clone, fixture, git, pin
 from dark_factory.control.base import ControllerCore, ControllerError, _digest, atomic
 from dark_factory.control.graph import default_bootstrap_graph, validate_graph
+from dark_factory.execution.policy import effective_routes, validate_route_overrides
 from dark_factory.models import (
     ACTIVE_ATTEMPT,
     PlanGraph,
@@ -338,6 +339,16 @@ class PlanningMixin(ControllerCore):
             if job.kind == "check":
                 job.check_names = list(source["checks"])
         validate_graph(graph, self.cfg)
+        ext = self.store.one(
+            "SELECT execution_mode,requested_routes_json FROM external_work WHERE root_id=?",
+            (work_item_id,),
+        )
+        requested_routes = (
+            json.loads(ext["requested_routes_json"] or "{}") if ext else {}
+        )
+        route_overrides = validate_route_overrides(self.cfg, requested_routes)
+        eff_routes = effective_routes(self.cfg, route_overrides)
+        execution_mode = ext["execution_mode"] if ext else "factory"
         snapshot = {
             "revision_feedback": [
                 {
@@ -375,6 +386,9 @@ class PlanningMixin(ControllerCore):
             "simulation": simulation,
             "manual_acceptance": source.get("manual_acceptance", []),
             "external_acceptance": source.get("external_acceptance", []),
+            "route_overrides": route_overrides,
+            "effective_routes": eff_routes,
+            "execution_mode": execution_mode,
             "deadline": (
                 datetime.now(UTC) + timedelta(seconds=self.cfg.max_seconds)
             ).isoformat(),
@@ -416,6 +430,9 @@ class PlanningMixin(ControllerCore):
             "acceptance": graph.acceptance,
             "spending_ceiling_cents": ceiling,
             "permitted_routes": list(self.cfg.routes),
+            "route_overrides": route_overrides,
+            "effective_routes": eff_routes,
+            "execution_mode": execution_mode,
             "commands": bindings,
             "allowed_paths": source["allowed_paths"],
             "protected_paths": source.get("protected_paths", []),
@@ -453,12 +470,29 @@ class PlanningMixin(ControllerCore):
         return graph
 
     @atomic
-    def approve(self, work_item_id, actor):
+    def approve(self, work_item_id, actor, route_overrides=None):
         row = self.store.one("SELECT * FROM work_items WHERE id=?", (work_item_id,))
         if not row or row["status"] != "awaiting_approval":
             raise ControllerError("cannot approve before planning and critique succeed")
         self._require_root_scope(row)
         self._require_human(actor, row)
+        if route_overrides is not None:
+            clean = validate_route_overrides(self.cfg, route_overrides)
+            snapshot = json.loads(row["snapshot_json"])
+            eff = effective_routes(self.cfg, clean)
+            snapshot["route_overrides"] = clean
+            snapshot["effective_routes"] = eff
+            plan = json.loads(row["plan_json"])
+            plan["route_overrides"] = clean
+            plan["effective_routes"] = eff
+            packet = json.loads(row["packet_json"])
+            packet["route_overrides"] = clean
+            packet["effective_routes"] = eff
+            self.store.execute(
+                "UPDATE work_items SET snapshot_json=?,plan_json=?,packet_json=? WHERE id=?",
+                (json.dumps(snapshot), json.dumps(plan), json.dumps(packet), work_item_id),
+            )
+            row = self.store.one("SELECT * FROM work_items WHERE id=?", (work_item_id,))
         self._approve(row, actor)
 
     @atomic

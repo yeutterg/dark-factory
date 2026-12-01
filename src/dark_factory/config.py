@@ -200,6 +200,19 @@ class FactoryConfig:
         }
 
     @property
+    def remediation(self) -> dict[str, Any]:
+        """Bounded external PR review remediation settings."""
+        table = self._table("remediation")
+        return {
+            "enabled": bool(table.get("enabled", False)),
+            "max_passes": int(table.get("max_passes", 2)),
+            "wait_timeout_seconds": int(table.get("wait_timeout_seconds", 900)),
+            "poll_interval_seconds": int(table.get("poll_interval_seconds", 30)),
+            "required_reviewers": list(table.get("required_reviewers", [])),
+            "default_route": table.get("default_route") or None,
+        }
+
+    @property
     def contributor_token(self) -> str:
         """The credential an outside coding agent uses; it cannot approve or accept."""
         reference = self._table("runtime").get("contributor_token_env")
@@ -979,6 +992,7 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             "improvement",
             "disk",
             "gate",
+            "remediation",
             "notifications",
             "runners",
             "secret_classes",
@@ -1334,6 +1348,40 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     for name in gate.get("repositories", []):
         if name not in repositories:
             raise ConfigError("gate.repositories must be configured repositories")
+    remediation = raw.get("remediation", {})
+    if not isinstance(remediation, dict):
+        raise ConfigError("remediation must be a table")
+    _fields(
+        remediation,
+        {
+            "enabled",
+            "max_passes",
+            "wait_timeout_seconds",
+            "poll_interval_seconds",
+            "required_reviewers",
+            "default_route",
+        },
+        "remediation",
+    )
+    if "enabled" in remediation:
+        _require(remediation, "enabled", bool)
+    if _integer(remediation, "max_passes", 2, 0) > 5:
+        raise ConfigError("remediation.max_passes must be <= 5")
+    _integer(remediation, "wait_timeout_seconds", 900, 0)
+    _integer(remediation, "poll_interval_seconds", 30, 1)
+    req_reviewers = remediation.get("required_reviewers", [])
+    if not isinstance(req_reviewers, list) or not all(
+        isinstance(r, str) and r.strip() for r in req_reviewers
+    ):
+        raise ConfigError("remediation.required_reviewers must be a list of names")
+    default_remediator = remediation.get("default_route")
+    if default_remediator is not None:
+        if not isinstance(default_remediator, str) or default_remediator not in routes:
+            raise ConfigError("remediation.default_route must name a configured route")
+        from dark_factory.adapters.harness.registry import adapter_for as _adapter_for
+
+        if "coder" not in _adapter_for(routes[default_remediator].harness).roles:
+            raise ConfigError("remediation.default_route harness must support coding")
     disk = raw.get("disk", {})
     if not isinstance(disk, dict):
         raise ConfigError("disk must be a table")

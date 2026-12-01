@@ -108,8 +108,73 @@ def assess_external(names, evidence, sha):
     return results
 
 
+def collect_unresolved_findings(evidence, sha, required_reviewers=None):
+    """Extract normalized unresolved inline PR comments bound to ``sha``."""
+    if not evidence or evidence.get("head_sha") != sha:
+        return []
+    allowed_authors = None
+    if required_reviewers:
+        allowed_authors = {
+            name.removeprefix("review:").lower() for name in required_reviewers
+        }
+    findings = []
+    for index, comment in enumerate(evidence.get("review_comments", []) or []):
+        if not isinstance(comment, dict):
+            continue
+        if comment.get("resolved", False):
+            continue
+        commit_id = comment.get("commit_id")
+        if commit_id and commit_id != sha:
+            continue
+        author = str(comment.get("author") or "")
+        if allowed_authors is not None and author.lower() not in allowed_authors:
+            continue
+        body = str(comment.get("body") or "").strip()
+        if not body:
+            continue
+        thread_id = str(
+            comment.get("thread_id")
+            or comment.get("id")
+            or f"{comment.get('path', '')}:{comment.get('line', '')}:{index}"
+        )
+        findings.append(
+            {
+                "thread_id": thread_id,
+                "author": author,
+                "commit_id": commit_id or sha,
+                "path": str(comment.get("path") or ""),
+                "line": comment.get("line"),
+                "body": body,
+                "url": str(comment.get("url") or ""),
+                "resolved": False,
+            }
+        )
+    return findings
+
+
 class ReviewMixin(ControllerCore):
     """Compute completion from candidate-bound facts and record acceptance."""
+
+    def remediation_history(self, wid):
+        rows = self.store.query(
+            "SELECT * FROM remediation_passes WHERE root_id=? ORDER BY pass_number,created_at",
+            (wid,),
+        )
+        return [
+            {
+                "id": row["id"],
+                "pass_number": row["pass_number"],
+                "candidate_sha": row["candidate_sha"],
+                "new_sha": row["new_sha"],
+                "attempt_id": row["attempt_id"],
+                "status": row["status"],
+                "findings": json.loads(row["findings_json"] or "[]"),
+                "dispositions": json.loads(row["dispositions_json"] or "[]"),
+                "created_at": row["created_at"],
+                "completed_at": row["completed_at"],
+            }
+            for row in rows
+        ]
 
     def _external(self, wid, row=None):
         """Outside reviews recorded for the current candidate, judged by code."""
@@ -131,6 +196,8 @@ class ReviewMixin(ControllerCore):
         )
         evidence = json.loads(recorded["payload_json"]) if recorded else None
         results = assess_external(names, evidence, sha)
+        required_reviewers = self.cfg.remediation.get("required_reviewers") or None
+        unresolved = collect_unresolved_findings(evidence, sha, required_reviewers)
         return {
             "required": results,
             "remaining": [r["name"] for r in results if not r["passed"]],
@@ -144,6 +211,7 @@ class ReviewMixin(ControllerCore):
             else None,
             "reviews": evidence.get("reviews", []) if evidence else [],
             "comments": evidence.get("review_comments", []) if evidence else [],
+            "unresolved_findings": unresolved,
         }
 
     def _packet(self, wid, error=None):
@@ -272,6 +340,7 @@ class ReviewMixin(ControllerCore):
             ],
             "external_reviews": external,
             "external_remaining": external["remaining"],
+            "remediation_history": self.remediation_history(wid),
             "missing_evidence": [
                 missing
                 for criterion in self.coverage(wid)

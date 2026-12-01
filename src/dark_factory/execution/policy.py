@@ -275,7 +275,76 @@ def validate_deployment(raw, routes):
     return project
 
 
-def selected_route(cfg, role):
+OVERRIDABLE_ROLES = frozenset({"planner", "critic", "coder", "remediator", "reviewer"})
+
+
+def validate_route_overrides(cfg, overrides):
+    """Validate per-root stage route overrides against the operator-approved catalog."""
+    from dark_factory.adapters.harness.registry import adapter_for
+    from dark_factory.control.base import ControllerError
+
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, dict):
+        raise ControllerError("route_overrides must be a JSON object")
+    clean = {}
+    for role, route_id in overrides.items():
+        if role not in OVERRIDABLE_ROLES:
+            raise ControllerError(f"unsupported stage role {role!r}")
+        if not isinstance(route_id, str) or route_id not in cfg.routes:
+            raise ControllerError(f"unknown or unapproved route {route_id!r} for {role}")
+        route = cfg.routes[route_id]
+        cap = "coder" if role == "remediator" else role
+        if cap not in adapter_for(route.harness).roles:
+            raise ControllerError(f"route {route_id!r} lacks {role} capability")
+        is_sim_fake = route.harness == "fake" and route.evidence_kind == "simulation"
+        if role == "remediator":
+            if route.role not in {"coder", "reviewer"} and not is_sim_fake:
+                raise ControllerError(
+                    f"remediator route {route_id!r} must be a coder or reviewer route"
+                )
+        elif route.role != role and not is_sim_fake:
+            raise ControllerError(
+                f"route {route_id!r} is configured for {route.role}, not {role}"
+            )
+        clean[role] = route_id
+    if cfg.raw.get("operators", {}).get("require_distinct_reviewer_model", False):
+        coder = cfg.routes[clean.get("coder", cfg.role_routes["coder"])]
+        reviewer = cfg.routes[clean.get("reviewer", cfg.role_routes["reviewer"])]
+        if (coder.provider, coder.model) == (reviewer.provider, reviewer.model) and not (
+            coder.harness == "fake"
+            and coder.evidence_kind == "simulation"
+            and reviewer.harness == "fake"
+            and reviewer.evidence_kind == "simulation"
+        ):
+            raise ControllerError("reviewer route must use a distinct model from coder")
+    return clean
+
+
+def effective_routes(cfg, overrides=None):
+    """Effective route id per stage, combining defaults and validated overrides."""
+    overrides = overrides or {}
+    coder_id = overrides.get("coder") or cfg.role_routes["coder"]
+    remediator_id = (
+        overrides.get("remediator")
+        or cfg.remediation.get("default_route")
+        or coder_id
+    )
+    return {
+        "planner": overrides.get("planner") or cfg.role_routes["planner"],
+        "critic": overrides.get("critic") or cfg.role_routes["critic"],
+        "coder": coder_id,
+        "remediator": remediator_id,
+        "reviewer": overrides.get("reviewer") or cfg.role_routes["reviewer"],
+    }
+
+
+def selected_route(cfg, role, overrides=None):
+    if overrides and role in overrides and overrides[role] in cfg.routes:
+        return cfg.routes[overrides[role]]
+    if role == "remediator":
+        default_id = cfg.remediation.get("default_route") or cfg.role_routes["coder"]
+        return cfg.routes[default_id]
     return cfg.routes[cfg.role_routes[role]]
 
 

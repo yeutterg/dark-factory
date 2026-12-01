@@ -325,7 +325,17 @@ class Store:
         CREATE TABLE IF NOT EXISTS external_work (
             root_id TEXT PRIMARY KEY, actor TEXT NOT NULL, worktree TEXT,
             proposal_json TEXT, submitted INTEGER NOT NULL DEFAULT 0,
-            consumed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+            consumed INTEGER NOT NULL DEFAULT 0,
+            execution_mode TEXT NOT NULL DEFAULT 'external',
+            requested_routes_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(root_id) REFERENCES work_items(id));
+        CREATE TABLE IF NOT EXISTS remediation_passes (
+            id TEXT PRIMARY KEY, root_id TEXT NOT NULL, pass_number INTEGER NOT NULL,
+            candidate_sha TEXT NOT NULL, new_sha TEXT, attempt_id TEXT,
+            status TEXT NOT NULL, findings_json TEXT NOT NULL DEFAULT '[]',
+            dispositions_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL, completed_at TEXT,
             FOREIGN KEY(root_id) REFERENCES work_items(id));
         CREATE TABLE IF NOT EXISTS improvement_signals (
             signal TEXT NOT NULL, root_id TEXT NOT NULL, attempt_id TEXT,
@@ -464,6 +474,15 @@ class Store:
             self.conn.execute(
                 "ALTER TABLE quality_patterns ADD COLUMN improvement_root_id TEXT"
             )
+        ext_columns = {
+            row[1] for row in self.conn.execute("PRAGMA table_info(external_work)")
+        }
+        for column, kind in (
+            ("execution_mode", "TEXT NOT NULL DEFAULT 'external'"),
+            ("requested_routes_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if column not in ext_columns:
+                self.conn.execute(f"ALTER TABLE external_work ADD COLUMN {column} {kind}")
         # Jobs created before these columns existed carry the same facts in spec_json
         # and a numeric position prefix in their identifier.
         self.conn.execute(

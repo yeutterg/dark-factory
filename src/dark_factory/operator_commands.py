@@ -92,8 +92,17 @@ COMMANDS: dict[str, OperatorCommand] = {
         ),
         OperatorCommand(
             "approve",
-            lambda c, p, a: {"digest": c.approve(p.get("work_item_id"), a)},
-            ("work_item_id",),
+            lambda c, p, a: {
+                "digest": c.approve(
+                    p.get("work_item_id"),
+                    a,
+                    json.loads(p["route_overrides"])
+                    if isinstance(p.get("route_overrides"), str)
+                    and p.get("route_overrides")
+                    else p.get("route_overrides"),
+                )
+            },
+            ("work_item_id", "route_overrides"),
         ),
         OperatorCommand(
             "reject",
@@ -200,11 +209,23 @@ COMMANDS: dict[str, OperatorCommand] = {
             render=_pretty,
         ),
         OperatorCommand(
+            "work-routes",
+            lambda c, p, a: c.work_routes(a),
+            (),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
             "work-start",
             lambda c, p, a: c.work_start(
-                p["repo"], p["number"], a, p.get("title") or "", p.get("body") or ""
+                p["repo"],
+                p["number"],
+                a,
+                p.get("title") or "",
+                p.get("body") or "",
+                p.get("execution_mode") or "external",
             ),
-            ("repo", "number", "title", "body"),
+            ("repo", "number", "title", "body", "execution_mode"),
             render=_pretty,
             contributor=True,
         ),
@@ -213,9 +234,18 @@ COMMANDS: dict[str, OperatorCommand] = {
             lambda c, p, a: c.work_plan(
                 p["work_item_id"],
                 a,
-                json.loads(p["proposal"]) if p.get("proposal") else None,
+                json.loads(p["proposal"])
+                if isinstance(p.get("proposal"), str) and p.get("proposal")
+                else p.get("proposal")
+                if isinstance(p.get("proposal"), dict)
+                else None,
+                execution_mode=p.get("execution_mode"),
+                route_overrides=json.loads(p["route_overrides"])
+                if isinstance(p.get("route_overrides"), str)
+                and p.get("route_overrides")
+                else p.get("route_overrides"),
             ),
-            ("work_item_id", "proposal"),
+            ("work_item_id", "proposal", "execution_mode", "route_overrides"),
             render=_pretty,
             contributor=True,
         ),
@@ -237,6 +267,38 @@ COMMANDS: dict[str, OperatorCommand] = {
             "work-status",
             lambda c, p, a: c.work_status(p["work_item_id"], a),
             ("work_item_id",),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
+            "work-wait",
+            lambda c, p, a: c.work_wait(
+                p["work_item_id"],
+                a,
+                p.get("until_states"),
+                p.get("timeout_seconds", 30),
+            ),
+            ("work_item_id", "until_states", "timeout_seconds"),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
+            "work-review-bundle",
+            lambda c, p, a: c.work_review_bundle(p["work_item_id"], a),
+            ("work_item_id",),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
+            "work-feedback",
+            lambda c, p, a: c.work_feedback(
+                p["work_item_id"],
+                a,
+                json.loads(p["findings"])
+                if isinstance(p.get("findings"), str)
+                else p["findings"],
+            ),
+            ("work_item_id", "findings"),
             render=_pretty,
             contributor=True,
         ),

@@ -232,12 +232,14 @@ def push_branch(op, repo, payload, result):
             raise
         existing = None
     if existing:
-        if existing != expected:
+        if existing == expected:
+            result["evidence"] = {"observed": True, "branch": branch, "head_sha": expected}
+            return
+        parent_sha = payload.get("parent_sha")
+        if not (isinstance(parent_sha, str) and parent_sha == existing):
             raise ContractError(
                 "branch exists at a different commit; refusing to overwrite"
             )
-        result["evidence"] = {"observed": True, "branch": branch, "head_sha": expected}
-        return
     if op == "reconcile_push_branch":
         result["evidence"] = {
             "observed": False,
@@ -328,6 +330,25 @@ def handle(request):
                     "created_at": comment.get("created_at", ""),
                     "body": comment.get("body") or "",
                     "url": comment.get("html_url", ""),
+                    **(
+                        {"id": comment["id"]}
+                        if comment.get("id") is not None
+                        else {}
+                    ),
+                    **(
+                        {
+                            "thread_id": str(
+                                comment.get("in_reply_to_id") or comment.get("id")
+                            )
+                        }
+                        if comment.get("in_reply_to_id") or comment.get("id")
+                        else {}
+                    ),
+                    **(
+                        {"resolved": bool(comment["resolved"])}
+                        if "resolved" in comment
+                        else {}
+                    ),
                 }
                 for comment in comments
             ],

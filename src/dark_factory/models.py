@@ -55,6 +55,7 @@ JOB_KINDS = (
     "check",
     "review",
     "command",
+    "remediate",
 )
 PLANNING_KINDS = frozenset({"plan", "critique"})
 EVIDENCE_KINDS = frozenset({"check", "review"})

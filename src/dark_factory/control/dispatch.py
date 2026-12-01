@@ -203,7 +203,9 @@ class DispatchMixin(ControllerCore):
                 role = spec.get("role")
                 route = None
                 if role:
-                    route = selected_route(self.cfg, role)
+                    route = selected_route(
+                        self.cfg, role, snapshot.get("route_overrides")
+                    )
                     if route is None:
                         continue
                     required = {"native", route.harness}
@@ -285,8 +287,23 @@ class DispatchMixin(ControllerCore):
                 }
                 if external:
                     inputs["external"] = external
-                if external:
                     self._external_consume(root["id"], spec)
+                if job["kind"] == "remediate":
+                    rem_id = spec.get("remediation_pass_id")
+                    rem_row = (
+                        self.store.one(
+                            "SELECT * FROM remediation_passes WHERE id=?", (rem_id,)
+                        )
+                        if rem_id
+                        else None
+                    )
+                    if rem_row:
+                        inputs["remediation"] = {
+                            "pass_id": rem_row["id"],
+                            "pass_number": rem_row["pass_number"],
+                            "candidate_sha": rem_row["candidate_sha"],
+                            "findings": json.loads(rem_row["findings_json"] or "[]"),
+                        }
                 # A resumed step continues the interrupted attempt's saved work.
                 resume = self._resume_input(job["id"], attempt)
                 if resume:
@@ -310,7 +327,7 @@ class DispatchMixin(ControllerCore):
                         "Plan"
                         if job["kind"] in {"plan", "critique"}
                         else "Build"
-                        if job["kind"] == "implement"
+                        if job["kind"] in {"implement", "remediate"}
                         else "Check",
                         root["id"],
                     ),
@@ -675,6 +692,12 @@ class DispatchMixin(ControllerCore):
             self.external_tick()
         except Exception as exc:  # Publishing must never stop recovery.
             self.store.audit("controller", "external.error", {"error": str(exc)[:500]})
+        try:
+            self.remediation_tick()
+        except Exception as exc:  # Remediation polling must never stop recovery.
+            self.store.audit(
+                "controller", "remediation.error", {"error": str(exc)[:500]}
+            )
         try:
             self.quality_tick()
         except Exception as exc:  # Observation must never stop recovery.

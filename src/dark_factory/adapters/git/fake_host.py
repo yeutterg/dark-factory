@@ -50,9 +50,13 @@ class FakeCodeHost:
             raise ContractError("exact head SHA required")
         existing = self.branches.get((repo, branch))
         if existing and existing != sha:
-            raise ContractError(
-                "branch exists at a different commit; refusing to overwrite"
-            )
+            if p.get("parent_sha") != existing:
+                raise ContractError(
+                    "branch exists at a different commit; refusing to overwrite"
+                )
+            for pr in self.prs.get(repo, []):
+                if pr["head_ref"] == branch:
+                    pr["head_sha"] = sha
         self.branches[(repo, branch)] = sha
         return {"observed": True, "branch": branch, "head_sha": sha}
 

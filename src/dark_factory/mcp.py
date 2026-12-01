@@ -6,11 +6,18 @@ import json
 import sys
 
 TOOLS = {
-    "work_start": ("work-start", ("repo", "number", "title", "body")),
-    "work_plan": ("work-plan", ("work_item_id", "proposal")),
+    "work_routes": ("work-routes", ()),
+    "work_start": ("work-start", ("repo", "number", "title", "body", "execution_mode")),
+    "work_plan": (
+        "work-plan",
+        ("work_item_id", "proposal", "execution_mode", "route_overrides"),
+    ),
     "work_checkout": ("work-checkout", ("work_item_id",)),
     "work_submit": ("work-submit", ("work_item_id", "bundle")),
     "work_status": ("work-status", ("work_item_id",)),
+    "work_wait": ("work-wait", ("work_item_id", "until_states", "timeout_seconds")),
+    "work_review_bundle": ("work-review-bundle", ("work_item_id",)),
+    "work_feedback": ("work-feedback", ("work_item_id", "findings")),
 }
 
 

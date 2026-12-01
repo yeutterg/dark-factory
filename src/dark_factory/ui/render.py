@@ -36,6 +36,7 @@ KIND_STAGE = {
     "plan": 0,
     "critique": 1,
     "implement": 3,
+    "remediate": 3,
     "command": 4,
     "check": 4,
     "review": 5,

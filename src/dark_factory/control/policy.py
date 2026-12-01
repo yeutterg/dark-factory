@@ -236,6 +236,7 @@ class PolicyMixin(ControllerCore):
             "jobs": [
                 {k: j[k] for k in ("id", "kind", "spec_json", "depends_on")}
                 for j in self.jobs(wid)
+                if not json.loads(j["spec_json"]).get("remediation_pass_id")
             ],
             "ceiling": row["spending_ceiling_cents"],
             "policy": self._policy(row["repo"]),

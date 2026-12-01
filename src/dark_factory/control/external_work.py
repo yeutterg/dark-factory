@@ -11,13 +11,20 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dark_factory.adapters.git.local import clone, git
 from dark_factory.adapters.harness.external import tree_fingerprint
+from dark_factory.adapters.harness.registry import adapter_for
 from dark_factory.control.base import ControllerCore, ControllerError, atomic
+from dark_factory.execution.policy import (
+    effective_routes,
+    selected_route,
+    validate_route_overrides,
+)
 from dark_factory.models import TERMINAL_ROOT
-from dark_factory.store import now_iso
+from dark_factory.store import new_id, now_iso
 
 EXTERNAL_DIR = "external"
 SUBMISSION_DIR = "external-submissions"
@@ -48,6 +55,8 @@ class ExternalWorkMixin(ControllerCore):
                 return {"actor": ext["actor"], "proposal_json": ext["proposal_json"]}
             return None  # The factory's planner drafts the plan.
         if job["kind"] == "implement":
+            if ext["execution_mode"] == "factory":
+                return None
             submission = self._next_submission(root, ext)
             if submission is None:
                 return "wait"
@@ -109,7 +118,54 @@ class ExternalWorkMixin(ControllerCore):
 
     # ---- the contributor's commands ----------------------------------------------
 
-    def work_start(self, repo, number, actor, title="", body=""):
+    def work_routes(self, actor=None):
+        """Return the operator-approved route catalog grouped by role (no secrets or paths)."""
+        roles = {}
+        for role in ("planner", "critic", "coder", "remediator", "reviewer"):
+            cap = "coder" if role == "remediator" else role
+            default_id = (
+                self.cfg.remediation.get("default_route") or self.cfg.role_routes["coder"]
+                if role == "remediator"
+                else self.cfg.role_routes[role]
+            )
+            items = []
+            for rid, route in self.cfg.routes.items():
+                if cap not in adapter_for(route.harness).roles:
+                    continue
+                is_sim_fake = (
+                    route.harness == "fake" and route.evidence_kind == "simulation"
+                )
+                if role == "remediator":
+                    if route.role not in {"coder", "reviewer"} and not is_sim_fake:
+                        continue
+                elif route.role != role and not is_sim_fake:
+                    continue
+                items.append(
+                    {
+                        "route_id": rid,
+                        "role": route.role,
+                        "harness": route.harness,
+                        "model": route.model,
+                        "effort": route.effort,
+                        "max_cents": route.max_cents,
+                        "evidence_kind": route.evidence_kind,
+                        "is_default": rid == default_id,
+                    }
+                )
+            roles[role] = items
+        return {
+            "roles": roles,
+            "defaults": effective_routes(self.cfg),
+            "require_distinct_reviewer_model": bool(
+                self.cfg.raw.get("operators", {}).get(
+                    "require_distinct_reviewer_model", False
+                )
+            ),
+        }
+
+    def work_start(self, repo, number, actor, title="", body="", execution_mode="external"):
+        if execution_mode not in {"external", "factory"}:
+            raise ControllerError("execution_mode must be 'external' or 'factory'")
         known = {r["id"] for r in self.store.query("SELECT id FROM work_items")}
         # Tracker-backed intake names only the repository and the issue number: a
         # title in the request makes the tracker treat it as fixture data, which live
@@ -129,16 +185,41 @@ class ExternalWorkMixin(ControllerCore):
                 "ask an operator"
             )
         self.store.execute(
-            "INSERT OR IGNORE INTO external_work(root_id,actor,created_at) VALUES (?,?,?)",
-            (wid, actor, now_iso()),
+            "INSERT OR IGNORE INTO external_work(root_id,actor,execution_mode,created_at) VALUES (?,?,?,?)",
+            (wid, actor, execution_mode, now_iso()),
         )
-        self._owned(wid, actor)
+        ext = self._owned(wid, actor)
+        root = self.store.one("SELECT status FROM work_items WHERE id=?", (wid,))
+        if (
+            ext["execution_mode"] != execution_mode
+            and root
+            and root["status"] in {"selected", "planning", "awaiting_approval"}
+        ):
+            self.store.execute(
+                "UPDATE external_work SET execution_mode=? WHERE root_id=?",
+                (execution_mode, wid),
+            )
         return self.work_status(wid, actor)
 
-    def work_plan(self, wid, actor, proposal=None):
+    def work_plan(
+        self, wid, actor, proposal=None, execution_mode=None, route_overrides=None
+    ):
         """Submit a plan draft, or ask the factory's planner for one. Critique and a
         person's approval follow either way; no code is written before that."""
         self._owned(wid, actor)
+        if execution_mode is not None:
+            if execution_mode not in {"external", "factory"}:
+                raise ControllerError("execution_mode must be 'external' or 'factory'")
+            self.store.execute(
+                "UPDATE external_work SET execution_mode=? WHERE root_id=?",
+                (execution_mode, wid),
+            )
+        if route_overrides is not None:
+            clean_routes = validate_route_overrides(self.cfg, route_overrides)
+            self.store.execute(
+                "UPDATE external_work SET requested_routes_json=? WHERE root_id=?",
+                (json.dumps(clean_routes), wid),
+            )
         if proposal is not None:
             if not isinstance(proposal, dict):
                 raise ControllerError("a plan draft must be a JSON object")
@@ -287,6 +368,14 @@ class ExternalWorkMixin(ControllerCore):
             raise ControllerError("this work belongs to another contributor")
         view = self.continuation(wid)
         candidate = json.loads(root["candidate_commits"] or "{}").get(root["repo"], {})
+        snapshot = json.loads(root["snapshot_json"] or "{}")
+        if "route_overrides" in snapshot:
+            overrides = snapshot["route_overrides"]
+        elif ext:
+            overrides = json.loads(ext["requested_routes_json"] or "{}")
+        else:
+            overrides = {}
+        mode = ext["execution_mode"] if ext else "factory"
         return {
             "work_item_id": wid,
             "status": root["status"],
@@ -295,8 +384,12 @@ class ExternalWorkMixin(ControllerCore):
             "candidate": candidate.get("commit"),
             "pull_request": self._created_pr(wid, root["repo"]),
             "contributor": ext["actor"] if ext else None,
+            "execution_mode": mode,
+            "route_overrides": overrides,
+            "effective_routes": effective_routes(self.cfg, overrides),
             "awaiting_submission": bool(
                 ext
+                and mode == "external"
                 and not self.store.one(
                     "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0",
                     (wid,),
@@ -304,14 +397,332 @@ class ExternalWorkMixin(ControllerCore):
             ),
         }
 
+    # ---- handback, review bundle, and remediation --------------------------------
+
+    def work_wait(self, wid, actor=None, until_states=None, timeout_seconds=30):
+        """Bounded poll waiting for a root to reach one of ``until_states``."""
+        targets = set(
+            until_states
+            or [
+                "awaiting_approval",
+                "awaiting_review",
+                "accepted",
+                "failed",
+                "rejected",
+                "cancelled",
+                "interrupted",
+            ]
+        )
+        timeout = min(max(0.0, float(timeout_seconds)), 60.0)
+        deadline = time.monotonic() + timeout
+        while True:
+            status = self.work_status(wid, actor)
+            if status["status"] in targets or time.monotonic() >= deadline:
+                return status
+            time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
+
+    def work_review_bundle(self, wid, actor=None):
+        """Return the commit-bound review packet for the originating coding agent."""
+        root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        if not root:
+            raise ControllerError("work item not found")
+        ext = self._external_row(wid)
+        if actor is not None and ext and ext["actor"] != actor:
+            raise ControllerError("this work belongs to another contributor")
+        snapshot = json.loads(root["snapshot_json"] or "{}")
+        plan = json.loads(root["plan_json"] or "{}")
+        candidate_map = json.loads(root["candidate_commits"] or "{}")
+        candidate = candidate_map.get(root["repo"], {})
+        candidate_sha = candidate.get("commit")
+        diff_text = ""
+        diff_path = None
+        if candidate.get("archive"):
+            patch = self.store.resolve_path(candidate["archive"]) / "diff.patch"
+            if patch.is_file():
+                diff_path = str(patch)
+                diff_text = patch.read_text(errors="replace")[:65536]
+        check_results = []
+        for job in self.jobs(wid):
+            if job["kind"] == "check" and job["status"] == "succeeded":
+                att = self.store.one(
+                    "SELECT result_json,inputs_json FROM attempts WHERE job_id=? AND status='succeeded'",
+                    (job["id"],),
+                )
+                if (
+                    att
+                    and json.loads(att["inputs_json"]).get("candidate") == candidate_map
+                ):
+                    check_results.append(json.loads(att["result_json"]))
+        external = self._external(wid, root)
+        remediation_log = self.remediation_history(wid)
+        pr_info = external.get("pr") or {}
+        if not pr_info:
+            pr_num = self._created_pr(wid, root["repo"])
+            if pr_num:
+                pr_info = {"number": pr_num, "url": ""}
+        return {
+            "work_item_id": wid,
+            "status": root["status"],
+            "ready_for_review": root["status"] == "awaiting_review",
+            "execution_mode": ext["execution_mode"] if ext else "factory",
+            "candidate_sha": candidate_sha,
+            "base_sha": snapshot.get("base"),
+            "pr_number": pr_info.get("number"),
+            "pr_url": pr_info.get("url"),
+            "approved_plan": plan.get("proposal", {}),
+            "effective_routes": snapshot.get("effective_routes")
+            or effective_routes(self.cfg, snapshot.get("route_overrides")),
+            "diff": diff_text,
+            "diff_path": diff_path,
+            "check_results": check_results,
+            "external_reviews": external,
+            "remediation_log": remediation_log,
+            "unresolved_items": external.get("unresolved_findings", []),
+        }
+
+    def work_feedback(self, wid, actor, findings):
+        """Submit structured review findings from the main agent for a bounded remediation pass."""
+        self._owned(wid, actor)
+        if not isinstance(findings, list) or not findings:
+            raise ControllerError("findings must be a non-empty list")
+        normalized = []
+        for idx, item in enumerate(findings):
+            if isinstance(item, str) and item.strip():
+                normalized.append(
+                    {
+                        "thread_id": f"feedback:{idx + 1}",
+                        "author": actor,
+                        "path": "",
+                        "line": None,
+                        "body": item.strip(),
+                        "resolved": False,
+                    }
+                )
+            elif isinstance(item, dict) and str(item.get("body") or "").strip():
+                normalized.append(
+                    {
+                        "thread_id": str(item.get("thread_id") or f"feedback:{idx + 1}"),
+                        "author": actor,
+                        "path": str(item.get("path") or ""),
+                        "line": item.get("line"),
+                        "body": str(item["body"]).strip(),
+                        "resolved": False,
+                    }
+                )
+            else:
+                raise ControllerError("each finding must be a non-empty string or object with body")
+        self.trigger_remediation(wid, normalized, actor=actor)
+        return self.work_status(wid, actor)
+
+    @atomic
+    def trigger_remediation(self, wid, findings, actor="controller"):
+        """Schedule one bounded remediation pass + check for an awaiting_review root."""
+        root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        if not root or root["status"] != "awaiting_review":
+            raise ControllerError("remediation requires a root awaiting review")
+        if not self._approval_current(root):
+            raise ControllerError("approved inputs changed; cannot remediate")
+        max_passes = self.cfg.remediation["max_passes"]
+        existing_passes = self.store.query(
+            "SELECT * FROM remediation_passes WHERE root_id=?", (wid,)
+        )
+        if len(existing_passes) >= max_passes:
+            raise ControllerError(
+                f"remediation pass limit ({max_passes}) reached for this root"
+            )
+        snapshot = json.loads(root["snapshot_json"])
+        if datetime.fromisoformat(snapshot["deadline"]) <= datetime.now(UTC):
+            raise ControllerError("root deadline expired")
+        remaining_budget = (
+            root["spending_ceiling_cents"] - root["spent_cents"] - root["reserved_cents"]
+        )
+        if remaining_budget <= 0:
+            raise ControllerError("remaining root allowance cannot fund remediation")
+        candidate_map = json.loads(root["candidate_commits"] or "{}")
+        candidate_sha = candidate_map.get(root["repo"], {}).get("commit", "")
+        if not candidate_sha:
+            raise ControllerError("no candidate commit to remediate")
+        pass_number = len(existing_passes) + 1
+        pass_id = new_id("rem")
+        version = root["plan_version"]
+        rem_logical = f"remediate_{pass_number}"
+        chk_logical = f"remediate_check_{pass_number}"
+        pos_row = self.store.one(
+            "SELECT COALESCE(MAX(position), 0) p FROM jobs WHERE work_item_id=?", (wid,)
+        )
+        pos = (pos_row["p"] if pos_row else 0) + 1
+        rem_route = selected_route(
+            self.cfg, "remediator", snapshot.get("route_overrides")
+        )
+        rem_budget = min(
+            200,
+            remaining_budget,
+            *([rem_route.max_cents] if rem_route and rem_route.max_cents else []),
+        )
+        rem_spec = {
+            "job_id": rem_logical,
+            "kind": "remediate",
+            "role": "remediator",
+            "command_id": None,
+            "repo": root["repo"],
+            "depends_on": [],
+            "budget_cents": rem_budget,
+            "timeout_seconds": 1800,
+            "manual_gate": False,
+            "check_names": list(snapshot["source"]["checks"]),
+            "repair": False,
+            "remediation_pass_id": pass_id,
+            "logical_id": rem_logical,
+            "version": version,
+        }
+        chk_spec = {
+            "job_id": chk_logical,
+            "kind": "check",
+            "role": None,
+            "command_id": None,
+            "repo": root["repo"],
+            "depends_on": [rem_logical],
+            "budget_cents": 0,
+            "timeout_seconds": 300,
+            "manual_gate": False,
+            "check_names": list(snapshot["source"]["checks"]),
+            "repair": False,
+            "remediation_check": True,
+            "remediation_pass_id": pass_id,
+            "logical_id": chk_logical,
+            "version": version,
+        }
+        self.store.execute(
+            """INSERT INTO jobs(id,work_item_id,kind,status,spec_json,depends_on,
+            reserved_cents,plan_version,logical_id,position)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                f"{pos}_{rem_logical}_{wid}_v{version}",
+                wid,
+                "remediate",
+                "ready",
+                json.dumps(rem_spec),
+                "[]",
+                rem_budget,
+                version,
+                rem_logical,
+                pos,
+            ),
+        )
+        self.store.execute(
+            """INSERT INTO jobs(id,work_item_id,kind,status,spec_json,depends_on,
+            reserved_cents,plan_version,logical_id,position)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                f"{pos + 1}_{chk_logical}_{wid}_v{version}",
+                wid,
+                "check",
+                "blocked",
+                json.dumps(chk_spec),
+                json.dumps([rem_logical]),
+                0,
+                version,
+                chk_logical,
+                pos + 1,
+            ),
+        )
+        self.store.execute(
+            """INSERT INTO remediation_passes(id,root_id,pass_number,candidate_sha,status,findings_json,created_at)
+            VALUES (?,?,?,?,?,?,?)""",
+            (
+                pass_id,
+                wid,
+                pass_number,
+                candidate_sha,
+                "pending",
+                json.dumps(findings),
+                now_iso(),
+            ),
+        )
+        self.store.execute(
+            "UPDATE work_items SET status='running',presentation_stage='Build' WHERE id=?",
+            (wid,),
+        )
+        self.store.audit(
+            actor,
+            "remediation.start",
+            {
+                "root": wid,
+                "pass_id": pass_id,
+                "pass_number": pass_number,
+                "candidate": candidate_sha,
+                "finding_count": len(findings),
+            },
+        )
+        self.reconcile_continuations()
+        return pass_id
+
+    def remediation_tick(self):
+        """Poll PR reviews for awaiting_review roots and trigger bounded remediation."""
+        cfg = self.cfg.remediation
+        if not cfg["enabled"] or cfg["max_passes"] <= 0:
+            return []
+        triggered = []
+        for root in self.store.query(
+            "SELECT * FROM work_items WHERE status='awaiting_review'"
+        ):
+            wid = root["id"]
+            pr_number = self._created_pr(wid, root["repo"])
+            if not pr_number:
+                continue
+            candidate_sha = (
+                json.loads(root["candidate_commits"] or "{}")
+                .get(root["repo"], {})
+                .get("commit", "")
+            )
+            if not candidate_sha:
+                continue
+            recorded = self.store.one(
+                "SELECT at FROM external_reviews WHERE root_id=? AND candidate=?",
+                (wid, candidate_sha),
+            )
+            if recorded:
+                age = (
+                    datetime.now(UTC) - datetime.fromisoformat(recorded["at"])
+                ).total_seconds()
+                if age < cfg["poll_interval_seconds"]:
+                    continue
+            try:
+                external = self.read_pr_evidence(wid, pr_number, "controller")
+            except ControllerError:
+                continue
+            unresolved = external.get("unresolved_findings", [])
+            if not unresolved:
+                continue
+            passes = self.store.query(
+                "SELECT id FROM remediation_passes WHERE root_id=?", (wid,)
+            )
+            if len(passes) >= cfg["max_passes"]:
+                marker = f"remediation:cap:{wid}:{candidate_sha}"
+                if not self.store.get_op(marker, ""):
+                    self.store.set_op(marker, "1", "controller")
+                    self.store.audit(
+                        "controller",
+                        "remediation.cap_reached",
+                        {"root": wid, "candidate": candidate_sha, "passes": len(passes)},
+                    )
+                continue
+            try:
+                pass_id = self.trigger_remediation(wid, unresolved, actor="controller")
+                triggered.append({"root": wid, "pass_id": pass_id})
+            except ControllerError:
+                continue
+        return triggered
+
     # ---- after review: the draft pull request --------------------------------------
 
     def _publish_candidate(self, root, branch, title, body, actor, marker):
         """Push the exact reviewed commit to a new branch and open a draft PR."""
-        if self.store.get_op(marker, ""):
-            return None
+        prev = self.store.get_op(marker, "")
         snapshot = json.loads(root["snapshot_json"])
         if snapshot["simulation"]:
+            if prev:
+                return None
             self.store.set_op(marker, "skipped: simulation", "controller")
             self.store.audit(
                 actor,
@@ -321,6 +732,29 @@ class ExternalWorkMixin(ControllerCore):
             return {"root": root["id"], "published": "skipped: simulation"}
         candidate = json.loads(root["candidate_commits"])[root["repo"]]
         archive = self.store.resolve_path(candidate["archive"]) / "workspace"
+        if prev:
+            try:
+                prev_info = json.loads(prev)
+            except ValueError:
+                return None
+            if prev_info.get("head_sha") == candidate["commit"]:
+                return None
+            target_branch = prev_info.get("branch") or branch
+            self.external_action(
+                root["id"],
+                "push_branch",
+                {
+                    "repo": root["repo"],
+                    "branch": target_branch,
+                    "head_sha": candidate["commit"],
+                    "parent_sha": prev_info.get("head_sha"),
+                    "source_path": str(archive),
+                },
+                actor,
+            )
+            prev_info["head_sha"] = candidate["commit"]
+            self.store.set_op(marker, json.dumps(prev_info), "controller")
+            return {"root": root["id"], "published": prev_info.get("url", ""), "updated": True}
         self.external_action(
             root["id"],
             "push_branch",
@@ -347,7 +781,17 @@ class ExternalWorkMixin(ControllerCore):
             },
             actor,
         )
-        self.store.set_op(marker, json.dumps(result["evidence"]), "controller")
+        self.store.set_op(
+            marker,
+            json.dumps(
+                {
+                    **result["evidence"],
+                    "branch": branch,
+                    "head_sha": candidate["commit"],
+                }
+            ),
+            "controller",
+        )
         return {"root": root["id"], "published": result["evidence"].get("url", "")}
 
     def external_tick(self):
