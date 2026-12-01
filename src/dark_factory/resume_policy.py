@@ -23,6 +23,7 @@ CATEGORY_TEXT = {
     "worker_error": "the worker hit an unexpected error",
     "provider": "the model provider returned a temporary error",
     "invalid_output": "the agent's answer was not in the expected format",
+    "intervention": "an operator intervened to guide the step",
     "time_limit": "the step ran out of time",
     "credentials": "the route's credential was unavailable",
     "archive": "the attempt's work could not be archived",
@@ -55,6 +56,8 @@ def categorize(error: str, timed_out: bool) -> str:
     """The cause of an interruption, from facts the controller recorded."""
 
     text = error or ""
+    if text.startswith("operator intervention"):
+        return "intervention"
     if text.startswith("worker interrupted"):
         return "worker_lost"
     if text.startswith("worker error"):
@@ -85,7 +88,9 @@ def is_interruption(error: str, timed_out: bool, failure_kind: str | None) -> bo
     return (
         timed_out
         or failure_kind in {"execution", "harness"}
-        or text.startswith(("invalid role result", "archive failed"))
+        or text.startswith(
+            ("invalid role result", "archive failed", "operator intervention")
+        )
         or text.startswith(("worker interrupted", "worker error"))
     )
 
@@ -113,6 +118,11 @@ def decide(
     # The rules alone decide which causes may continue without a person. An
     # advisor can confirm or hold a transient cause; it cannot make any other
     # cause automatic.
+    if category == "intervention":
+        reasons = [f"operator: {CATEGORY_TEXT['intervention']}"]
+        if blockers:
+            return Verdict("ask", "stop", reasons, list(blockers))
+        return Verdict("resume", "resume", reasons)
     transient = category in TRANSIENT
     suggestion = "resume" if transient else "ask"
     reasons = [f"rules: {CATEGORY_TEXT.get(category, category)}"]

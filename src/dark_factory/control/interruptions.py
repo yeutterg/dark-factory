@@ -82,7 +82,7 @@ class InterruptionMixin(ControllerCore):
 
     def _automatic_resumes(self, job_id):
         return self.store.one(
-            "SELECT COUNT(*) n FROM interruptions WHERE job_id=? AND outcome='auto_resumed'",
+            "SELECT COUNT(*) n FROM interruptions WHERE job_id=? AND outcome='auto_resumed' AND category<>'intervention'",
             (job_id,),
         )["n"]
 
@@ -185,7 +185,9 @@ class InterruptionMixin(ControllerCore):
             "SELECT * FROM interruptions WHERE outcome='pending' ORDER BY at,rowid"
         ):
             # The decision agent runs outside any transaction.
-            advice = self._ask_decider(row)
+            advice = (
+                None if row["category"] == "intervention" else self._ask_decider(row)
+            )
             with self.store.transaction(), self.decision():
                 settled += self._apply_interruption(row["id"], advice, actor)
         return settled
@@ -315,6 +317,97 @@ class InterruptionMixin(ControllerCore):
         else:
             self._fail_root(wid, reason)
         self.reconcile_continuations()
+
+    @atomic
+    def intervene(self, wid, message, actor, attempt_id=None):
+        """Inject operator guidance into a running, interrupted, or queued agent step."""
+        if not isinstance(message, str) or not message.strip():
+            raise ControllerError("intervention message is required")
+        text = message.strip()[:8000]
+        root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        if not root:
+            raise ControllerError("work item not found")
+        if root["status"] in {"accepted", "rejected", "cancelled"}:
+            raise ControllerError(
+                f"cannot intervene on terminal work item ({root['status']})"
+            )
+        self._require_human(actor, root)
+        active = (
+            self.store.one(
+                """SELECT a.*, j.kind job_kind FROM attempts a JOIN jobs j ON j.id=a.job_id
+                WHERE j.work_item_id=? AND a.status IN ('leased','running')
+                ORDER BY a.started_at DESC,a.rowid DESC LIMIT 1""",
+                (wid,),
+            )
+            if not attempt_id
+            else self.store.one(
+                """SELECT a.*, j.kind job_kind FROM attempts a JOIN jobs j ON j.id=a.job_id
+                WHERE a.id=? AND j.work_item_id=?""",
+                (attempt_id, wid),
+            )
+        )
+        target_job_id = None
+        target_attempt_id = None
+        mode = "queued"
+        if active and active["status"] in {"leased", "running"}:
+            target_job_id = active["job_id"]
+            target_attempt_id = active["id"]
+            mode = "live_checkpoint_resume"
+        elif root["status"] == "interrupted":
+            interrupted = self.store.one(
+                "SELECT job_id,attempt_id FROM interruptions WHERE root_id=? AND outcome='asked' ORDER BY at DESC LIMIT 1",
+                (wid,),
+            )
+            if interrupted:
+                target_job_id = interrupted["job_id"]
+                target_attempt_id = interrupted["attempt_id"]
+                mode = "resume_interrupted"
+        if not target_job_id:
+            next_job = self.store.one(
+                "SELECT id FROM jobs WHERE work_item_id=? AND status IN ('ready','blocked','interrupted') ORDER BY position,rowid LIMIT 1",
+                (wid,),
+            )
+            if not next_job:
+                raise ControllerError("no active or pending job to intervene on")
+            target_job_id = next_job["id"]
+
+        intervention_id = new_id("intv")
+        self.store.execute(
+            """INSERT INTO attempt_interventions
+            (id,root_id,job_id,attempt_id,actor,message,status,created_at)
+            VALUES (?,?,?,?,?,?,'pending',?)""",
+            (
+                intervention_id,
+                wid,
+                target_job_id,
+                target_attempt_id,
+                actor,
+                text,
+                now_iso(),
+            ),
+        )
+        if mode == "live_checkpoint_resume" and target_attempt_id:
+            self.store.set_op(f"intervene:{target_attempt_id}", intervention_id, actor)
+        elif mode == "resume_interrupted":
+            self.continue_work(wid, actor)
+        self.store.audit(
+            actor,
+            "attempt.intervene",
+            {
+                "root": wid,
+                "intervention_id": intervention_id,
+                "job_id": target_job_id,
+                "attempt_id": target_attempt_id,
+                "mode": mode,
+            },
+        )
+        return {
+            "intervention_id": intervention_id,
+            "work_item_id": wid,
+            "job_id": target_job_id,
+            "attempt_id": target_attempt_id,
+            "mode": mode,
+        }
 
     def _resume_input(self, job_id, attempt_id):
         """Claim-time link from a resumed step to the attempt it continues."""

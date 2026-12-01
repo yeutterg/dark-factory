@@ -172,6 +172,7 @@ class Help(ModalScreen[None]):
             ("↹", "switch pane"),
             ("↵", "open"),
             ("y / n", "approve or accept / reject (asks why)"),
+            ("v", "intervene in a running or interrupted agent"),
             ("1–7", "issue tabs"),
             ("gi gb gp", "open the item, branch or change request"),
             ("c", "stop the running step"),
@@ -323,6 +324,7 @@ class OverviewScreen(FactoryScreen):
         *FactoryScreen.BINDINGS,
         Binding("y", "decide", "Approve", show=False),
         Binding("n", "reject", "Reject", show=False),
+        Binding("v", "intervene", "Intervene", show=False),
         Binding("d", "show_done", "Show done", show=False),
         Binding("P,shift+p", "pause", "Pause", show=False),
         Binding("D,shift+d", "drain", "Drain", show=False),
@@ -495,6 +497,11 @@ class OverviewScreen(FactoryScreen):
         item = self._selected_item()
         if item:
             await self.factory.reject(item)
+
+    async def action_intervene(self) -> None:
+        item = self._selected_item()
+        if item:
+            await self.factory.intervene(item)
 
     def action_show_done(self) -> None:
         self.factory.show_done()

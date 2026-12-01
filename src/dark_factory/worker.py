@@ -157,6 +157,18 @@ class Worker:
                     "from the beginning."
                 ),
             }
+        interventions = claimed["inputs"].get("interventions") or (
+            (resume or {}).get("interventions") if resume else None
+        )
+        if interventions:
+            common["operator_interventions"] = [
+                {
+                    "actor": item["actor"],
+                    "message": item["message"],
+                    "at": item["created_at"],
+                }
+                for item in interventions
+            ]
         if kind in {"check", "review", "remediate"}:
             common["candidate"] = json.loads(root["candidate_commits"])
         if kind == "remediate":
@@ -325,12 +337,20 @@ class Worker:
         def remaining():
             return (deadline - datetime.now(UTC)).total_seconds()
 
+        def intervening():
+            return bool(self.store.get_op(f"intervene:{attempt_id}", ""))
+
         def stopped():
             # Read-only: the lease is renewed by the keeper thread, not here.
-            return keeper.refused or self.controller.attempt_status(attempt_id) not in {
-                "leased",
-                "running",
-            }
+            return (
+                keeper.refused
+                or intervening()
+                or self.controller.attempt_status(attempt_id)
+                not in {
+                    "leased",
+                    "running",
+                }
+            )
 
         def on_start(pid):
             self.controller.record_process(attempt_id, pid)
@@ -361,7 +381,7 @@ class Worker:
                 }
             restored = False
             if (
-                job["kind"] == "implement"
+                job["kind"] in {"implement", "remediate"}
                 and resume_archive
                 and (resume_archive / "workspace").is_dir()
             ):
@@ -486,6 +506,8 @@ class Worker:
                         # The attempt's own deadline, not an operator cancel.
                         timed_out = True
                         harness.cancel()
+                    elif intervening():
+                        harness.cancel()
                     elif stopped():
                         cancelled = True
                         harness.cancel()
@@ -506,7 +528,7 @@ class Worker:
                                 "data": event.data,
                             }
                         )
-                        if job["kind"] == "implement":
+                        if job["kind"] == "implement" and not intervening():
                             current_digest = artifacts.workspace_fingerprint(
                                 prepared.workspace,
                                 snapshot["source"].get("ephemeral_paths", []),
@@ -579,7 +601,7 @@ class Worker:
                     "reported" if answer.usage.get("reported_cost") else "estimated",
                 )
                 result["prompt_sha256"] = artifacts.digest(runtime / "prompt.txt")
-                if job["kind"] == "implement":
+                if job["kind"] == "implement" and not intervening():
                     try:
                         report = json.loads(output)
                     except ValueError:
@@ -660,7 +682,7 @@ class Worker:
                         error = "protected or out-of-scope changes: " + str(
                             result["candidate"]["scope_violations"]
                         )
-                elif job["kind"] == "remediate":
+                elif job["kind"] == "remediate" and not intervening():
                     expected = {
                         str(f["thread_id"])
                         for f in claimed["inputs"]
@@ -943,15 +965,25 @@ class Worker:
                     result["failure_kind"] = "canonical-check-failure"
             else:
                 raise RuntimeError("unsupported bootstrap job")
-            ok = ok and not cancelled and not timed_out
+            if intervening():
+                ok = False
+                cancelled = False
+                error = "operator intervention: checkpointed for operator guidance"
+                result["failure_kind"] = "execution"
+            else:
+                ok = ok and not cancelled and not timed_out
         except Exception as exc:
-            error = str(exc)
+            if intervening():
+                error = "operator intervention: checkpointed for operator guidance"
+                cancelled = False
+            else:
+                error = str(exc)
+                cancelled = cancelled or (stopped() and not intervening())
             ok = False
             result["failure_kind"] = "execution"
             timed_out = timed_out or isinstance(
                 exc, (RunnerTimeout, TimeoutError, subprocess.TimeoutExpired)
             )
-            cancelled = cancelled or stopped()
         finally:
             if prepared:
                 self.env.stop(prepared)

@@ -177,6 +177,15 @@ class RexBackend:
             force_no_autostart=True,
         )
 
+    def send_input(self, target_id: str, text: str) -> bool:
+        """Send live terminal text to a running Rex block."""
+        proc = self._run(
+            ["block", "send", target_id, text],
+            timeout=5.0,
+            force_no_autostart=True,
+        )
+        return proc.returncode == 0
+
     def supervise(
         self,
         argv,

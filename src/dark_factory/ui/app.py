@@ -221,6 +221,30 @@ class DarkFactoryApp(App[None]):
         else:
             self.notify("Nothing needs your decision here", severity="warning")
 
+    async def intervene(self, item: dict[str, Any]) -> None:
+        if item["status"] in {"accepted", "rejected", "cancelled"}:
+            self.notify("Cannot intervene on a terminal item", severity="warning")
+            return
+
+        async def send(message: str | None) -> None:
+            if not message:
+                return
+            try:
+                await self._run(
+                    "intervene", {"work_item_id": item["id"], "message": message}
+                )
+                self.notify(f"Guidance sent to #{item['number']}")
+            except (ControllerError, OSError, ValueError) as exc:
+                self.notify(str(exc), severity="error", timeout=8)
+
+        self.push_screen(
+            TextPrompt(
+                f"Intervene in #{item['number']}?",
+                "Guidance to keep the agent moving forward",
+            ),
+            send,
+        )
+
     async def reject(self, item: dict[str, Any]) -> None:
         if item["status"] == "interrupted":
 

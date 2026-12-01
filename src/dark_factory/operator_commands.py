@@ -455,6 +455,17 @@ COMMANDS: dict[str, OperatorCommand] = {
             ("backend",),
             render=_pretty,
         ),
+        OperatorCommand(
+            "intervene",
+            lambda c, p, a: c.intervene(
+                p["work_item_id"],
+                p["message"],
+                a,
+                attempt_id=p.get("attempt_id"),
+            ),
+            ("work_item_id", "message", "attempt_id"),
+            render=_pretty,
+        ),
     )
 }
 

@@ -375,6 +375,24 @@ class DispatchMixin(ControllerCore):
                 resume = self._resume_input(job["id"], attempt)
                 if resume:
                     inputs["resume"] = resume
+                pending_interventions = [
+                    {
+                        "id": item["id"],
+                        "actor": item["actor"],
+                        "message": item["message"],
+                        "created_at": item["created_at"],
+                    }
+                    for item in self.store.query(
+                        "SELECT * FROM attempt_interventions WHERE job_id=? AND status='pending' ORDER BY created_at,rowid",
+                        (job["id"],),
+                    )
+                ]
+                if pending_interventions:
+                    inputs["interventions"] = pending_interventions
+                    self.store.execute(
+                        "UPDATE attempt_interventions SET status='delivered',delivered_at=? WHERE job_id=? AND status='pending'",
+                        (now_iso(), job["id"]),
+                    )
                 self.store.execute(
                     "UPDATE jobs SET status='leased',worker_id=?,lease_until=? WHERE id=?",
                     (

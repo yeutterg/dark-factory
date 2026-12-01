@@ -339,6 +339,13 @@ class Store:
             prior_jobs_json TEXT NOT NULL DEFAULT '{}', failure TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL, completed_at TEXT,
             FOREIGN KEY(root_id) REFERENCES work_items(id));
+        CREATE TABLE IF NOT EXISTS attempt_interventions (
+            id TEXT PRIMARY KEY, root_id TEXT NOT NULL, job_id TEXT NOT NULL,
+            attempt_id TEXT, actor TEXT NOT NULL, message TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL, delivered_at TEXT,
+            FOREIGN KEY(root_id) REFERENCES work_items(id),
+            FOREIGN KEY(job_id) REFERENCES jobs(id));
         CREATE TABLE IF NOT EXISTS improvement_signals (
             signal TEXT NOT NULL, root_id TEXT NOT NULL, attempt_id TEXT,
             label TEXT NOT NULL, roles TEXT NOT NULL, detail TEXT NOT NULL,

@@ -181,6 +181,11 @@ class HerdrBackend:
     def _close(self, handle: BackendHandle) -> None:
         self._run(["pane", "close", handle.target_id], timeout=5.0)
 
+    def send_input(self, target_id: str, text: str) -> bool:
+        """Send live terminal text to a running Herdr pane."""
+        proc = self._run(["pane", "send-text", target_id, text], timeout=5.0)
+        return proc.returncode == 0
+
     def supervise(
         self,
         argv,

@@ -239,6 +239,22 @@ dark-factory --config factory.toml subprocess-backend rex --actor greg
 dark-factory --config factory.toml subprocess-backend direct --actor greg
 ```
 
+### Intervening in any running or interrupted agent
+
+All coding harnesses run in their respective non-interactive auto-approve ("yolo")
+mode inside the controller's isolation and budget boundaries. If an agent stalls,
+loops, or needs course-correction, an operator can intervene without cancelling
+the root or losing in-flight workspace progress:
+
+```bash
+dark-factory --config factory.toml intervene <work-item-id> --message "Use the existing helper in policy.py" --actor greg
+```
+
+The controller checkpoints and archives the current workspace, immediately
+resumes a bounded continuation attempt (within the approved budget and deadline),
+and injects the operator's guidance into the resumed prompt. You can also press
+`v` in the TUI or click **Intervene** in the web dashboard.
+
 ### Evidence-driven quality observer
 
 The optional per-repository quality observer turns agent history into a bounded

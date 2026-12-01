@@ -375,6 +375,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sub.add_argument("backend", nargs="?", choices=["direct", "herdr", "rex"])
     p_sub.add_argument("--actor", default="operator")
+    p_intv = sub.add_parser(
+        "intervene",
+        help="Inject operator guidance into a running, interrupted, or queued agent step",
+    )
+    p_intv.add_argument("work_item_id")
+    p_intv.add_argument("--message", required=True)
+    p_intv.add_argument("--attempt-id", default=None)
+    p_intv.add_argument("--actor", default="operator")
     return parser
 
 
