@@ -186,6 +186,24 @@ def validate_deployment(raw, routes):
             raise ConfigError(
                 "only a simulation fake route may serve another configured role"
             )
+    if raw.get("operators", {}).get("require_distinct_reviewer_model", False):
+        coder = routes[roles["coder"]]
+        rem_id = raw.get("remediation", {}).get("default_route") or coder.id
+        remediator = routes[rem_id]
+        reviewer = routes[roles["reviewer"]]
+        for contributor, label in ((coder, "coder"), (remediator, "remediator")):
+            if (contributor.provider, contributor.model) == (
+                reviewer.provider,
+                reviewer.model,
+            ) and not (
+                contributor.harness == "fake"
+                and contributor.evidence_kind == "simulation"
+                and reviewer.harness == "fake"
+                and reviewer.evidence_kind == "simulation"
+            ):
+                raise ConfigError(
+                    f"reviewer route must use a distinct model from {label}"
+                )
     workers = raw.get("workers", {})
     # A simulation-only profile runs with the in-process worker; any real route
     # needs separately registered, individually credentialed workers.
@@ -301,9 +319,9 @@ def validate_route_overrides(cfg, overrides):
             raise ControllerError(f"route {route_id!r} lacks {role} capability")
         is_sim_fake = route.harness == "fake" and route.evidence_kind == "simulation"
         if role == "remediator":
-            if route.role not in {"coder", "reviewer"} and not is_sim_fake:
+            if route.role != "coder" and not is_sim_fake:
                 raise ControllerError(
-                    f"remediator route {route_id!r} must be a coder or reviewer route"
+                    f"remediator route {route_id!r} must be a coder route"
                 )
         elif route.role != role and not is_sim_fake:
             raise ControllerError(
@@ -311,11 +329,10 @@ def validate_route_overrides(cfg, overrides):
             )
         clean[role] = route_id
     if cfg.raw.get("operators", {}).get("require_distinct_reviewer_model", False):
-        coder = cfg.routes[clean.get("coder", cfg.role_routes["coder"])]
-        remediator = cfg.routes[
-            clean.get("remediator", cfg.remediation.get("default_route") or coder.id)
-        ]
-        reviewer = cfg.routes[clean.get("reviewer", cfg.role_routes["reviewer"])]
+        resolved = effective_routes(cfg, clean)
+        coder = cfg.routes[resolved["coder"]]
+        remediator = cfg.routes[resolved["remediator"]]
+        reviewer = cfg.routes[resolved["reviewer"]]
         for contributor, label in ((coder, "coder"), (remediator, "remediator")):
             if (contributor.provider, contributor.model) == (
                 reviewer.provider,
@@ -348,13 +365,36 @@ def effective_routes(cfg, overrides=None):
     }
 
 
+def permitted_routes_by_role(cfg):
+    """Approved route IDs eligible for each stage role."""
+    from dark_factory.adapters.harness.registry import adapter_for
+
+    by_role = {}
+    for role in ("planner", "critic", "coder", "remediator", "reviewer"):
+        cap = "coder" if role == "remediator" else role
+        ids = []
+        for rid, route in cfg.routes.items():
+            if cap not in adapter_for(route.harness).roles:
+                continue
+            is_sim_fake = (
+                route.harness == "fake" and route.evidence_kind == "simulation"
+            )
+            if role == "remediator":
+                if route.role != "coder" and not is_sim_fake:
+                    continue
+            elif route.role != role and not is_sim_fake:
+                continue
+            ids.append(rid)
+        by_role[role] = ids
+    return by_role
+
+
 def selected_route(cfg, role, overrides=None):
-    if overrides and role in overrides and overrides[role] in cfg.routes:
-        return cfg.routes[overrides[role]]
-    if role == "remediator":
-        default_id = cfg.remediation.get("default_route") or cfg.role_routes["coder"]
-        return cfg.routes[default_id]
-    return cfg.routes[cfg.role_routes[role]]
+    """Resolve one stage route through the single effective-route mapping."""
+    if overrides and role in overrides:
+        return cfg.routes.get(overrides[role])
+    resolved = effective_routes(cfg, overrides)
+    return cfg.routes.get(resolved[role])
 
 
 def recipe_for(cfg, route):

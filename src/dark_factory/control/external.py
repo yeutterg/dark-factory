@@ -160,7 +160,13 @@ class ExternalMixin(ControllerCore):
                 "pull request head is not the reviewed candidate; push the exact "
                 f"candidate {candidate[:12]} or replan"
             )
-        for key in ("checks", "statuses", "reviews", "review_comments"):
+        for key in (
+            "checks",
+            "statuses",
+            "reviews",
+            "review_comments",
+            "review_threads",
+        ):
             if not isinstance(evidence.get(key, []), list):
                 raise ControllerError(f"pull request {key} must be a list")
         with self.store.transaction(), self.decision():

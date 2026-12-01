@@ -11,8 +11,9 @@ from dark_factory.adapters.harness.base import HarnessEvent, HarnessResult
 class FakeHarness:
     name = "fake"
 
-    def __init__(self, scripted=None):
+    def __init__(self, scripted=None, remediator_mode=None):
         self.scripted = scripted or {}
+        self.remediator_mode = remediator_mode
         self._cancelled = False
         self._last = HarnessResult(False, "", {}, None)
 
@@ -23,6 +24,14 @@ class FakeHarness:
         if self._cancelled:
             return
         body = self.scripted.get(role)
+        if callable(body):
+            result = body(prompt, workspace, extra or {})
+            if isinstance(result, HarnessResult):
+                if result.output:
+                    yield HarnessEvent("text", result.output)
+                self._last = result
+                return
+            body = result
         if body is None:
             if role == "planner":
                 body = json.dumps(
@@ -91,31 +100,109 @@ class FakeHarness:
                 )
             elif role == "remediator":
                 findings = (extra or {}).get("remediation_findings", [])
-                decline = any(
-                    "false positive" in str(finding.get("body") or "").lower()
-                    for finding in findings
-                )
-                if not decline:
-                    (Path(workspace) / "message.py").write_text(
-                        'def message():\n    """Return the fixture state."""\n    return "ready"\n'
+                mode = self.remediator_mode
+                if mode is None:
+                    decline = any(
+                        "false positive" in str(finding.get("body") or "").lower()
+                        for finding in findings
                     )
-                body = json.dumps(
-                    {
-                        "summary": "Evaluated the requested fixture remediation",
-                        "dispositions": [
-                            {
-                                "thread_id": finding["thread_id"],
-                                "disposition": "declined" if decline else "applied",
-                                "reason": (
-                                    "The fixture marks this finding as a false positive."
-                                    if decline
-                                    else "Updated the candidate implementation."
-                                ),
-                            }
-                            for finding in findings
-                        ],
-                    }
-                )
+                    mode = "no_op" if decline else "change"
+                if mode == "timeout":
+                    raise TimeoutError("scripted remediator timed out")
+                if mode == "malformed":
+                    body = "not valid json"
+                elif mode == "broken_check":
+                    (Path(workspace) / "message.py").write_text(
+                        'def message():\n    return "broken"\n'
+                    )
+                    body = json.dumps(
+                        {
+                            "summary": "Applied a change that breaks canonical checks",
+                            "dispositions": [
+                                {
+                                    "thread_id": finding["thread_id"],
+                                    "disposition": "applied",
+                                    "reason": "Applied scripted broken change.",
+                                }
+                                for finding in findings
+                            ],
+                        }
+                    )
+                elif mode == "scope_violation":
+                    (Path(workspace) / "verify.py").write_text("assert True\n")
+                    body = json.dumps(
+                        {
+                            "summary": "Touched a protected verification file",
+                            "dispositions": [
+                                {
+                                    "thread_id": finding["thread_id"],
+                                    "disposition": "applied",
+                                    "reason": "Modified protected file.",
+                                }
+                                for finding in findings
+                            ],
+                        }
+                    )
+                elif mode == "needs_human":
+                    body = json.dumps(
+                        {
+                            "summary": "Escalated findings to human operator",
+                            "dispositions": [
+                                {
+                                    "thread_id": finding["thread_id"],
+                                    "disposition": "needs_human",
+                                    "reason": "Requires a human design decision.",
+                                }
+                                for finding in findings
+                            ],
+                        }
+                    )
+                elif mode == "commit_change":
+                    from dark_factory.adapters.git.local import git
+
+                    (Path(workspace) / "message.py").write_text(
+                        'def message():\n    """Committed directly by remediator."""\n    return "ready"\n'
+                    )
+                    git(workspace, "add", "message.py")
+                    git(workspace, "commit", "-m", "Remediator direct commit")
+                    body = json.dumps(
+                        {
+                            "summary": "Committed remediation change directly",
+                            "dispositions": [
+                                {
+                                    "thread_id": finding["thread_id"],
+                                    "disposition": "applied",
+                                    "reason": "Committed fix directly in workspace.",
+                                }
+                                for finding in findings
+                            ],
+                        }
+                    )
+                else:
+                    if mode in {"change", "fenced"}:
+                        (Path(workspace) / "message.py").write_text(
+                            'def message():\n    """Return the fixture state."""\n    return "ready"\n'
+                        )
+                    payload = json.dumps(
+                        {
+                            "summary": "Evaluated the requested fixture remediation",
+                            "dispositions": [
+                                {
+                                    "thread_id": finding["thread_id"],
+                                    "disposition": "declined"
+                                    if mode == "no_op"
+                                    else "applied",
+                                    "reason": (
+                                        "The fixture marks this finding as a false positive."
+                                        if mode == "no_op"
+                                        else "Updated the candidate implementation."
+                                    ),
+                                }
+                                for finding in findings
+                            ],
+                        }
+                    )
+                    body = f"```json\n{payload}\n```" if mode == "fenced" else payload
             else:
                 (Path(workspace) / "message.py").write_text(
                     'def message():\n    return "ready"\n'

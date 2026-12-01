@@ -25,6 +25,55 @@ class ResultsMixin(ControllerCore):
         )
         self._packet(wid, error)
 
+    def _fail_remediation_pass(self, wid, pass_id, reason, failed_job_id=None):
+        """Restore the prior acceptable candidate and flag the failed remediation pass."""
+        remediation_pass = self.store.one(
+            "SELECT * FROM remediation_passes WHERE id=?",
+            (pass_id,),
+        )
+        if not remediation_pass:
+            self._fail_root(wid, reason)
+            return
+        self.store.execute(
+            "UPDATE work_items SET candidate_commits=?,status='awaiting_review',presentation_stage='Review' WHERE id=?",
+            (remediation_pass["prior_candidate_json"], wid),
+        )
+        for prior_job_id, prior_status in json.loads(
+            remediation_pass["prior_jobs_json"] or "{}"
+        ).items():
+            self.store.execute(
+                "UPDATE jobs SET status=? WHERE id=?",
+                (prior_status, prior_job_id),
+            )
+        for pass_job in self.jobs(wid):
+            if (
+                json.loads(pass_job["spec_json"]).get("remediation_pass_id") == pass_id
+                and pass_job["id"] != failed_job_id
+                and pass_job["status"] in {"blocked", "ready", "interrupted"}
+            ):
+                self.store.execute(
+                    "UPDATE jobs SET status='not_needed' WHERE id=?",
+                    (pass_job["id"],),
+                )
+        self.store.execute(
+            "UPDATE remediation_passes SET status='failed',failure=?,completed_at=? WHERE id=?",
+            (
+                (reason or "remediation failed")[:1000],
+                now_iso(),
+                pass_id,
+            ),
+        )
+        self.store.audit(
+            "controller",
+            "remediation.failed",
+            {
+                "root": wid,
+                "pass_id": pass_id,
+                "reason": (reason or "remediation failed")[:500],
+            },
+        )
+        self._packet(wid)
+
     @atomic
     def finish_attempt(
         self,
@@ -288,18 +337,24 @@ class ResultsMixin(ControllerCore):
         )
         if job["kind"] == "remediate":
             pass_id = json.loads(job["spec_json"]).get("remediation_pass_id")
-            if pass_id:
-                new_sha = result.get("candidate", {}).get("commit") if ok else None
+            if pass_id and ok:
+                new_sha = result.get("candidate", {}).get("commit")
+                pass_status = "succeeded" if result.get("no_changes") else "verifying"
                 self.store.execute(
                     "UPDATE remediation_passes SET status=?,new_sha=?,attempt_id=?,dispositions_json=?,completed_at=? WHERE id=?",
                     (
-                        status,
+                        pass_status,
                         new_sha,
                         attempt_id,
                         json.dumps(result.get("dispositions", [])),
-                        now_iso(),
+                        now_iso() if result.get("no_changes") else None,
                         pass_id,
                     ),
+                )
+            elif pass_id:
+                self.store.execute(
+                    "UPDATE remediation_passes SET attempt_id=? WHERE id=?",
+                    (attempt_id, pass_id),
                 )
             if ok and result.get("no_changes"):
                 for follow in self.jobs(root["id"]):
@@ -337,6 +392,10 @@ class ResultsMixin(ControllerCore):
                 "remediation_pass_id"
             )
             if remediation_pass_id:
+                self.store.execute(
+                    "UPDATE remediation_passes SET status='succeeded',completed_at=? WHERE id=?",
+                    (now_iso(), remediation_pass_id),
+                )
                 for prior in self.jobs(root["id"]):
                     prior_pass = json.loads(prior["spec_json"]).get(
                         "remediation_pass_id"
@@ -365,78 +424,77 @@ class ResultsMixin(ControllerCore):
             remediation_pass_id = json.loads(job["spec_json"]).get(
                 "remediation_pass_id"
             )
-            if remediation_pass_id:
-                remediation_pass = self.store.one(
-                    "SELECT * FROM remediation_passes WHERE id=?",
-                    (remediation_pass_id,),
-                )
-                self.store.execute(
-                    "UPDATE work_items SET candidate_commits=?,status='awaiting_review',presentation_stage='Review' WHERE id=?",
-                    (remediation_pass["prior_candidate_json"], root["id"]),
-                )
-                for prior_job_id, prior_status in json.loads(
-                    remediation_pass["prior_jobs_json"]
-                ).items():
-                    self.store.execute(
-                        "UPDATE jobs SET status=? WHERE id=?",
-                        (prior_status, prior_job_id),
-                    )
-                for pass_job in self.jobs(root["id"]):
-                    if (
-                        json.loads(pass_job["spec_json"]).get("remediation_pass_id")
-                        == remediation_pass_id
-                        and pass_job["id"] != job["id"]
-                        and pass_job["status"] in {"blocked", "ready"}
-                    ):
-                        self.store.execute(
-                            "UPDATE jobs SET status='not_needed' WHERE id=?",
-                            (pass_job["id"],),
-                        )
-                self.store.execute(
-                    "UPDATE remediation_passes SET status='failed',failure=?,completed_at=? WHERE id=?",
-                    (
-                        (error or output or status)[:1000],
-                        now_iso(),
-                        remediation_pass_id,
-                    ),
-                )
-                self._packet(root["id"])
-                return
-            correctness_failure = (
-                archive_digest
-                and not timed_out
-                and not cancelled
-                and cost_cents <= json.loads(job["spec_json"])["budget_cents"]
-                and self._approval_current(root)
-                and (
-                    job["kind"] == "check"
-                    and self._checks_authorize_repair(root, snapshot, result)
-                    or job["kind"] == "review"
-                    and parsed is not None
-                    and not parsed["passed"]
-                    and parsed["findings"]
-                )
-            )
             reason = error or output or status
-            # Classification reads only the controller's or harness's own error,
-            # never the agent's answer.
             cause = error or ""
-            if correctness_failure:
-                if not self._activate_repair(root["id"], job, attempt_id):
-                    self._fail_root(root["id"], reason)
-            elif (
-                not cancelled
-                and not settled_by_policy
-                and is_interruption(cause, timed_out, result.get("failure_kind"))
-            ):
-                # Not judged, just stopped: continue or ask instead of failing the work.
-                self._record_interruption(root, job, attempt_id, cause, timed_out)
+            if remediation_pass_id:
+                if cancelled:
+                    for pass_job in self.jobs(root["id"]):
+                        if (
+                            json.loads(pass_job["spec_json"]).get("remediation_pass_id")
+                            == remediation_pass_id
+                            and pass_job["id"] != job["id"]
+                            and pass_job["status"] in {"blocked", "ready"}
+                        ):
+                            self.store.execute(
+                                "UPDATE jobs SET status='not_needed' WHERE id=?",
+                                (pass_job["id"],),
+                            )
+                    self.store.execute(
+                        "UPDATE remediation_passes SET status='cancelled',failure=?,completed_at=? WHERE id=?",
+                        (
+                            (reason or "cancelled")[:1000],
+                            now_iso(),
+                            remediation_pass_id,
+                        ),
+                    )
+                    self.store.execute(
+                        "UPDATE work_items SET status='cancelled' WHERE id=?",
+                        (root["id"],),
+                    )
+                    self._packet(root["id"], reason)
+                elif not settled_by_policy and is_interruption(
+                    cause, timed_out, result.get("failure_kind")
+                ):
+                    self._record_interruption(root, job, attempt_id, cause, timed_out)
+                else:
+                    self._fail_remediation_pass(
+                        root["id"], remediation_pass_id, reason, failed_job_id=job["id"]
+                    )
             else:
-                self._fail_root(root["id"], reason)
-            if cancelled:
-                self.store.execute(
-                    "UPDATE work_items SET status='cancelled' WHERE id=?", (root["id"],)
+                correctness_failure = (
+                    archive_digest
+                    and not timed_out
+                    and not cancelled
+                    and cost_cents <= json.loads(job["spec_json"])["budget_cents"]
+                    and self._approval_current(root)
+                    and (
+                        job["kind"] == "check"
+                        and self._checks_authorize_repair(root, snapshot, result)
+                        or job["kind"] == "review"
+                        and parsed is not None
+                        and not parsed["passed"]
+                        and parsed["findings"]
+                    )
                 )
+                # Classification reads only the controller's or harness's own error,
+                # never the agent's answer.
+                if correctness_failure:
+                    if not self._activate_repair(root["id"], job, attempt_id):
+                        self._fail_root(root["id"], reason)
+                elif (
+                    not cancelled
+                    and not settled_by_policy
+                    and is_interruption(cause, timed_out, result.get("failure_kind"))
+                ):
+                    # Not judged, just stopped: continue or ask instead of failing the work.
+                    self._record_interruption(root, job, attempt_id, cause, timed_out)
+                else:
+                    self._fail_root(root["id"], reason)
+                if cancelled:
+                    self.store.execute(
+                        "UPDATE work_items SET status='cancelled' WHERE id=?",
+                        (root["id"],),
+                    )
         self.store.audit(
             attempt["worker_id"],
             "attempt.finish",
@@ -614,6 +672,13 @@ class ResultsMixin(ControllerCore):
             and j["status"] not in {"standby", "not_needed"}
             for j in jobs
         )
+        inactive_passes = {
+            row["id"]
+            for row in self.store.query(
+                "SELECT id FROM remediation_passes WHERE root_id=? AND status IN ('failed','cancelled')",
+                (wid,),
+            )
+        }
         return [
             j
             for j in jobs
@@ -621,7 +686,11 @@ class ResultsMixin(ControllerCore):
                 json.loads(j["spec_json"]).get("repair")
                 and j["status"] in {"standby", "not_needed"}
                 or json.loads(j["spec_json"]).get("remediation_pass_id")
-                and j["status"] == "not_needed"
+                and (
+                    j["status"] == "not_needed"
+                    or json.loads(j["spec_json"]).get("remediation_pass_id")
+                    in inactive_passes
+                )
                 or j["status"] == "superseded_by_remediation"
                 or repair_active
                 and j["kind"] in {"check", "review"}

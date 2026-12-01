@@ -285,13 +285,35 @@ class InterruptionMixin(ControllerCore):
         """A person stops interrupted work; it needs a new plan to continue."""
         root, rows = self._asked(wid)
         self._require_human(actor, root)
+        remediation_passes = set()
+        non_remediation = False
+        stopped_job_id = None
         for row in rows:
             self._close_interruption(row["id"], "stopped", actor, None)
             self.store.execute(
                 "UPDATE jobs SET status='failed' WHERE id=?", (row["job_id"],)
             )
+            job = self.store.one(
+                "SELECT spec_json FROM jobs WHERE id=?", (row["job_id"],)
+            )
+            pass_id = (
+                json.loads(job["spec_json"]).get("remediation_pass_id") if job else None
+            )
+            if pass_id:
+                remediation_passes.add(pass_id)
+                stopped_job_id = row["job_id"]
+            else:
+                non_remediation = True
         self.store.audit(actor, "stop", {"work_item_id": wid, "reason": reason})
-        self._fail_root(wid, reason)
+        if not non_remediation and len(remediation_passes) == 1:
+            self._fail_remediation_pass(
+                wid,
+                next(iter(remediation_passes)),
+                reason,
+                failed_job_id=stopped_job_id,
+            )
+        else:
+            self._fail_root(wid, reason)
         self.reconcile_continuations()
 
     def _resume_input(self, job_id, attempt_id):

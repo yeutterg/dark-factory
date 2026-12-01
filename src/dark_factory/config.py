@@ -1379,7 +1379,9 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     ):
         raise ConfigError("remediation.required_reviewers must be a list of names")
     if any(
-        not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37})(?:\[bot\])?", r)
+        not re.fullmatch(
+            r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?", r
+        )
         for r in req_reviewers
     ):
         raise ConfigError("remediation.required_reviewers contains an invalid bot name")
@@ -1389,8 +1391,15 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             raise ConfigError("remediation.default_route must name a configured route")
         from dark_factory.adapters.harness.registry import adapter_for as _adapter_for
 
-        if "coder" not in _adapter_for(routes[default_remediator].harness).roles:
+        remediator_route = routes[default_remediator]
+        if "coder" not in _adapter_for(remediator_route.harness).roles:
             raise ConfigError("remediation.default_route harness must support coding")
+        is_sim_fake = (
+            remediator_route.harness == "fake"
+            and remediator_route.evidence_kind == "simulation"
+        )
+        if remediator_route.role != "coder" and not is_sim_fake:
+            raise ConfigError("remediation.default_route must be a coder route")
     if remediation.get("enabled", False) and not req_reviewers:
         raise ConfigError(
             "remediation.required_reviewers is required when remediation is enabled"

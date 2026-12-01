@@ -10,6 +10,7 @@ from pathlib import Path
 from dark_factory.adapters.harness.base import HarnessEvent, HarnessResult
 from dark_factory.adapters.harness.credential_file import credential_file
 from dark_factory.adapters.harness.streaming import JsonLines, StreamingCliHarness
+from dark_factory.execution.roles import is_write_role
 from dark_factory.protected import protected_paths
 from dark_factory.redaction import redact
 from dark_factory.runner import CommandRunner
@@ -124,7 +125,7 @@ class CodexHarness(StreamingCliHarness):
             str(agent / "tmp"): "read",
             str(agent / "auth.json"): "deny",
         }
-        for value in extra.get("writable", []) if extra["role"] == "coder" else []:
+        for value in extra.get("writable", []) if is_write_role(extra["role"]) else []:
             path = (workspace / value).resolve()
             if not path.is_relative_to(workspace.resolve()):
                 raise ValueError("Codex writable path escapes workspace")

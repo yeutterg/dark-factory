@@ -196,6 +196,150 @@ def test_inspect_pr_reads_reviews_and_comments(monkeypatch):
     }
 
 
+def test_inspect_pr_paginates_review_threads_and_rejects_incomplete_data(monkeypatch):
+    pages = [
+        {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                            "nodes": [
+                                {
+                                    "id": "t1",
+                                    "isResolved": False,
+                                    "isOutdated": False,
+                                    "path": "a.py",
+                                    "line": 1,
+                                    "comments": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "id": "m1",
+                                                "author": {"login": "cursor[bot]"},
+                                                "commit": {"oid": SHA},
+                                                "createdAt": "2026-10-15T08:00:00Z",
+                                                "body": "First finding",
+                                                "url": "",
+                                            }
+                                        ],
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {
+                                    "id": "t2",
+                                    "isResolved": True,
+                                    "isOutdated": False,
+                                    "path": "b.py",
+                                    "line": 2,
+                                    "comments": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "id": "m2",
+                                                "author": {"login": "cursor[bot]"},
+                                                "commit": {"oid": SHA},
+                                                "createdAt": "2026-10-15T08:05:00Z",
+                                                "body": "Resolved finding",
+                                                "url": "",
+                                            }
+                                        ],
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                }
+            }
+        },
+    ]
+    calls = {"graphql": 0}
+
+    def fake_api(path, *a):
+        if path == "graphql":
+            resp = pages[calls["graphql"]]
+            calls["graphql"] += 1
+            return resp
+        if path == "repos/acme/tool/pulls/5":
+            return {
+                "head": {"sha": SHA},
+                "base": {"sha": "1" * 40, "ref": "main"},
+                "state": "open",
+                "merged": False,
+                "mergeable": True,
+                "html_url": "https://github.com/acme/tool/pull/5",
+            }
+        if "check-runs" in path:
+            return {"total_count": 0, "check_runs": []}
+        if "status?" in path:
+            return {"total_count": 0, "statuses": []}
+        return []
+
+    monkeypatch.setattr(code_host, "api", fake_api)
+    evidence = code_host.handle(
+        {
+            "contract_version": 1,
+            "request_id": "req-pages",
+            "operation": "inspect_pr",
+            "input": {"repo": "acme/tool", "number": 5},
+        }
+    )["evidence"]
+    assert [t["thread_id"] for t in evidence["review_threads"]] == ["t1", "t2"]
+    assert evidence["review_threads"][1]["resolved"] is True
+
+    # Truncated comment list inside a thread fails rather than returning partial data.
+    monkeypatch.setattr(
+        code_host,
+        "api",
+        lambda path, *a: (
+            {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "reviewThreads": {
+                                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "nodes": [
+                                    {
+                                        "id": "t-trunc",
+                                        "isResolved": False,
+                                        "comments": {
+                                            "pageInfo": {"hasNextPage": True},
+                                            "nodes": [],
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                }
+            }
+            if path == "graphql"
+            else fake_api(path, *a)
+        ),
+    )
+    with pytest.raises(Exception, match="incomplete"):
+        code_host.handle(
+            {
+                "contract_version": 1,
+                "request_id": "req-trunc",
+                "operation": "inspect_pr",
+                "input": {"repo": "acme/tool", "number": 5},
+            }
+        )
+
+
 def test_outside_evidence_only_counts_on_the_exact_candidate():
     evidence = {
         "head_sha": SHA,

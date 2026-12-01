@@ -31,8 +31,14 @@ class NotificationMixin(ControllerCore):
         base = self.cfg.notifications["web_base_url"] + "/operator/dashboard"
         found = []
         for row in self.store.query(
-            "SELECT id,repo,title,status FROM work_items ORDER BY created_at,rowid"
+            "SELECT * FROM work_items ORDER BY created_at,rowid"
         ):
+            if (
+                row["status"] == "awaiting_review"
+                and row["snapshot_json"]
+                and self._external(row["id"], row).get("review_phase") == "pending"
+            ):
+                continue
             event = (
                 "needs_human"
                 if row["status"] in HUMAN_CHANGE

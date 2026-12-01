@@ -410,8 +410,12 @@ COMMANDS: dict[str, OperatorCommand] = {
         ),
         OperatorCommand(
             "accept",
-            lambda c, p, a: c.accept(p.get("work_item_id"), a),
-            ("work_item_id",),
+            lambda c, p, a: c.accept(
+                p.get("work_item_id"),
+                a,
+                allow_pending_reviews=p.get("allow_pending_reviews", True),
+            ),
+            ("work_item_id", "allow_pending_reviews"),
         ),
         OperatorCommand(
             "continue-work",

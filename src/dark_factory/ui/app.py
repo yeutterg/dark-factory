@@ -177,10 +177,28 @@ class DarkFactoryApp(App[None]):
                     severity="warning",
                 )
                 return
+            packet = item.get("packet", {})
+            external = packet.get("external_reviews", {})
+            phase = external.get("review_phase")
+            outstanding = external.get("outstanding_reviewers") or []
+            open_findings = external.get("unresolved_findings") or []
+            prompt = f"Accept {number} as it is? Merging stays with you."
+            if phase == "pending" or outstanding or open_findings:
+                notes = []
+                if phase == "pending":
+                    notes.append("external remediation reviews are still pending")
+                if outstanding:
+                    notes.append("outstanding reviewers: " + ", ".join(outstanding))
+                if open_findings:
+                    notes.append(f"{len(open_findings)} open finding(s)")
+                prompt = (
+                    f"Accept {number} early ({'; '.join(notes)})? "
+                    "Merging stays with you."
+                )
             await self.confirm_command(
                 "accept",
-                f"Accept {number} as it is? Merging stays with you.",
-                {"work_item_id": item["id"]},
+                prompt,
+                {"work_item_id": item["id"], "allow_pending_reviews": True},
             )
         elif status == "selected":
             await self.confirm_command(

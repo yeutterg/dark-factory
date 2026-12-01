@@ -10,6 +10,7 @@ from pathlib import Path
 
 from dark_factory.adapters.harness.base import HarnessEvent, HarnessResult
 from dark_factory.adapters.harness.streaming import JsonLines, StreamingCliHarness
+from dark_factory.execution.roles import is_write_role
 from dark_factory.runner import CommandRunner
 from dark_factory.secrets import secret
 
@@ -108,7 +109,7 @@ class PiHarness(StreamingCliHarness):
         # implicit skills or arbitrary privileged scripts run on model instruction.
         tools = (
             "read,write,edit,grep,find,ls"
-            if extra["role"] == "coder"
+            if is_write_role(extra["role"])
             else "read,grep,find,ls"
         )
         argv = [

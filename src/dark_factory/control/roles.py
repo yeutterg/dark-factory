@@ -5,11 +5,54 @@ from __future__ import annotations
 import json
 
 
-def parse_role(kind, output, snapshot, proposal=None):
+def strip_json_fences(output: str) -> str:
+    """Strip a single surrounding markdown code fence from structured JSON output."""
     text = output.strip()
     if text.startswith("```") and text.endswith("```"):
         text = "\n".join(text.splitlines()[1:-1])
-    parsed = json.loads(text)
+    return text
+
+
+def parse_remediator(output: str, expected_thread_ids: set[str]) -> list[dict]:
+    """Validate structured remediator JSON output and per-thread dispositions."""
+    try:
+        report = json.loads(strip_json_fences(output))
+    except ValueError as exc:
+        raise ValueError("remediator output must be a JSON object") from exc
+    if not isinstance(report, dict) or not isinstance(report.get("dispositions"), list):
+        raise ValueError("remediator dispositions are required")
+    dispositions = report["dispositions"]
+    seen: set[str] = set()
+    clean: list[dict] = []
+    for disposition in dispositions:
+        if not isinstance(disposition, dict):
+            raise ValueError("remediator disposition must be an object")
+        thread_id = str(disposition.get("thread_id") or "")
+        outcome = disposition.get("disposition")
+        reason = disposition.get("reason")
+        if (
+            thread_id not in expected_thread_ids
+            or thread_id in seen
+            or outcome not in {"applied", "declined", "needs_human"}
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValueError("invalid or incomplete remediator disposition")
+        seen.add(thread_id)
+        clean.append(
+            {
+                "thread_id": thread_id,
+                "disposition": outcome,
+                "reason": reason.strip(),
+            }
+        )
+    if seen != expected_thread_ids:
+        raise ValueError("every remediation finding needs a disposition")
+    return clean
+
+
+def parse_role(kind, output, snapshot, proposal=None):
+    parsed = json.loads(strip_json_fences(output))
     if not isinstance(parsed, dict):
         raise ValueError("expected JSON object")
     if kind == "plan":

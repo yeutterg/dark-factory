@@ -321,6 +321,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_accept = sub.add_parser("accept")
     p_accept.add_argument("work_item_id")
     p_accept.add_argument("--actor", default="operator")
+    p_accept.add_argument(
+        "--allow-pending-reviews",
+        action="store_true",
+        help="Explicitly accept before pending external remediation reviews finish",
+    )
     p_proposal = sub.add_parser("proposal")
     p_proposal.add_argument("work_item_id")
     p_proposal.add_argument("--version", type=int)

@@ -12,7 +12,11 @@ from typing import Any
 from dark_factory.adapters.git.local import clone, fixture, git, pin
 from dark_factory.control.base import ControllerCore, ControllerError, _digest, atomic
 from dark_factory.control.graph import default_bootstrap_graph, validate_graph
-from dark_factory.execution.policy import effective_routes, validate_route_overrides
+from dark_factory.execution.policy import (
+    effective_routes,
+    permitted_routes_by_role,
+    validate_route_overrides,
+)
 from dark_factory.models import (
     ACTIVE_ATTEMPT,
     PlanGraph,
@@ -389,6 +393,14 @@ class PlanningMixin(ControllerCore):
             "route_overrides": route_overrides,
             "effective_routes": eff_routes,
             "execution_mode": execution_mode,
+            "remediation": {
+                "enabled": self.cfg.remediation["enabled"],
+                "max_passes": self.cfg.remediation["max_passes"],
+                "wait_timeout_seconds": self.cfg.remediation["wait_timeout_seconds"],
+                "poll_interval_seconds": self.cfg.remediation["poll_interval_seconds"],
+                "required_reviewers": list(self.cfg.remediation["required_reviewers"]),
+                "default_route": self.cfg.remediation.get("default_route"),
+            },
             "deadline": (
                 datetime.now(UTC) + timedelta(seconds=self.cfg.max_seconds)
             ).isoformat(),
@@ -430,13 +442,14 @@ class PlanningMixin(ControllerCore):
             "acceptance": graph.acceptance,
             "spending_ceiling_cents": ceiling,
             "permitted_routes": list(self.cfg.routes),
+            "permitted_routes_by_role": permitted_routes_by_role(self.cfg),
             "route_overrides": route_overrides,
             "effective_routes": eff_routes,
             "execution_mode": execution_mode,
             "remediation": {
                 "enabled": self.cfg.remediation["enabled"],
                 "max_passes": self.cfg.remediation["max_passes"],
-                "required_reviewers": self.cfg.remediation["required_reviewers"],
+                "required_reviewers": list(self.cfg.remediation["required_reviewers"]),
             },
             "commands": bindings,
             "allowed_paths": source["allowed_paths"],
@@ -482,14 +495,19 @@ class PlanningMixin(ControllerCore):
         self._require_root_scope(row)
         self._require_human(actor, row)
         if route_overrides is not None:
-            clean = validate_route_overrides(self.cfg, route_overrides)
-            snapshot = json.loads(row["snapshot_json"])
+            if not isinstance(route_overrides, dict):
+                raise ControllerError("route_overrides must be a JSON object")
             for completed_role in ("planner", "critic"):
-                current = snapshot["effective_routes"][completed_role]
-                if clean.get(completed_role, current) != current:
+                if completed_role in route_overrides:
                     raise ControllerError(
-                        f"{completed_role} route cannot change after that stage has run"
+                        f"{completed_role} route cannot be overridden at approval after that stage has run"
                     )
+            snapshot = json.loads(row["snapshot_json"])
+            merged_overrides = {
+                **(snapshot.get("route_overrides") or {}),
+                **route_overrides,
+            }
+            clean = validate_route_overrides(self.cfg, merged_overrides)
             eff = effective_routes(self.cfg, clean)
             snapshot["route_overrides"] = clean
             snapshot["effective_routes"] = eff

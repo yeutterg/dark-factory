@@ -22,6 +22,7 @@ from dark_factory.adapters.harness.registry import (
     capabilities,
     credential_for,
 )
+from dark_factory.control.roles import parse_remediator
 from dark_factory.execution.policy import recipe_for
 from dark_factory.execution.roles import is_write_role
 from dark_factory.models import ACTIVE_ATTEMPT
@@ -638,75 +639,49 @@ class Worker:
                             result["candidate"]["scope_violations"]
                         )
                 elif job["kind"] == "remediate":
-                    try:
-                        report = json.loads(output)
-                    except ValueError as exc:
-                        raise ValueError(
-                            "remediator output must be a JSON object"
-                        ) from exc
-                    if not isinstance(report, dict) or not isinstance(
-                        report.get("dispositions"), list
-                    ):
-                        raise ValueError("remediator dispositions are required")
-                    dispositions = report["dispositions"]
                     expected = {
                         str(f["thread_id"])
                         for f in claimed["inputs"]
                         .get("remediation", {})
                         .get("findings", [])
                     }
-                    seen = set()
-                    for disposition in dispositions:
-                        if not isinstance(disposition, dict):
-                            raise ValueError("remediator disposition must be an object")
-                        thread_id = str(disposition.get("thread_id") or "")
-                        outcome = disposition.get("disposition")
-                        reason = disposition.get("reason")
-                        if (
-                            thread_id not in expected
-                            or thread_id in seen
-                            or outcome not in {"applied", "declined", "needs_human"}
-                            or not isinstance(reason, str)
-                            or not reason.strip()
-                        ):
-                            raise ValueError(
-                                "invalid or incomplete remediator disposition"
-                            )
-                        seen.add(thread_id)
-                    if seen != expected:
-                        raise ValueError(
-                            "every remediation finding needs a disposition"
-                        )
-                    result["dispositions"] = dispositions
-                    if (
-                        git(prepared.workspace, "rev-parse", "HEAD")
-                        == candidate["commit"]
-                        and not git(prepared.workspace, "status", "--porcelain").strip()
-                    ):
-                        result["no_changes"] = True
-                        result["candidate"] = {
-                            **candidate,
-                            "diff": git(
-                                prepared.workspace,
-                                "diff",
-                                "--binary",
-                                snapshot["base"],
-                                candidate["commit"],
-                            ),
-                        }
+                    try:
+                        dispositions = parse_remediator(output, expected)
+                    except ValueError as exc:
+                        ok = False
+                        error = f"invalid remediator output: {exc}"
+                        result["failure_kind"] = "remediator-output"
                     else:
-                        result["candidate"] = capture(
-                            prepared.workspace,
-                            snapshot["base"],
-                            snapshot["source"]["allowed_paths"],
-                            snapshot["source"].get("protected_paths", []),
-                            snapshot["source"].get("diff_limits"),
+                        result["dispositions"] = dispositions
+                        tree_changed = bool(
+                            git(prepared.workspace, "diff", candidate["commit"], "--")
+                            or git(prepared.workspace, "ls-files", "--others").strip()
                         )
-                        if result["candidate"]["scope_violations"]:
-                            ok = False
-                            error = "protected or out-of-scope changes: " + str(
-                                result["candidate"]["scope_violations"]
+                        if not tree_changed:
+                            result["no_changes"] = True
+                            result["candidate"] = {
+                                **candidate,
+                                "diff": git(
+                                    prepared.workspace,
+                                    "diff",
+                                    "--binary",
+                                    snapshot["base"],
+                                    candidate["commit"],
+                                ),
+                            }
+                        else:
+                            result["candidate"] = capture(
+                                prepared.workspace,
+                                snapshot["base"],
+                                snapshot["source"]["allowed_paths"],
+                                snapshot["source"].get("protected_paths", []),
+                                snapshot["source"].get("diff_limits"),
                             )
+                            if result["candidate"]["scope_violations"]:
+                                ok = False
+                                error = "protected or out-of-scope changes: " + str(
+                                    result["candidate"]["scope_violations"]
+                                )
             elif job["kind"] == "check":
                 ok = True
                 result["stages"] = []

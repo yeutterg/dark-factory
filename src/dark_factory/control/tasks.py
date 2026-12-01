@@ -249,14 +249,18 @@ class TaskMixin(ControllerCore):
         if job and job["status"] in {
             "failed",
             "superseded_by_repair",
+            "superseded_by_remediation",
             "superseded",
         }:
             replacement = next(
                 (
                     candidate
-                    for candidate in jobs.values()
+                    for candidate in reversed(list(jobs.values()))
                     if candidate["kind"] == job["kind"]
-                    and json.loads(candidate["spec_json"]).get("repair")
+                    and (
+                        json.loads(candidate["spec_json"]).get("repair")
+                        or json.loads(candidate["spec_json"]).get("remediation_pass_id")
+                    )
                     and candidate["status"] == "succeeded"
                 ),
                 None,

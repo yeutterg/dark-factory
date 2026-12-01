@@ -16,10 +16,10 @@ from pathlib import Path
 
 from dark_factory.adapters.git.local import clone, git
 from dark_factory.adapters.harness.external import tree_fingerprint
-from dark_factory.adapters.harness.registry import adapter_for
 from dark_factory.control.base import ControllerCore, ControllerError, atomic
 from dark_factory.execution.policy import (
     effective_routes,
+    permitted_routes_by_role,
     selected_route,
     validate_route_overrides,
 )
@@ -55,7 +55,9 @@ class ExternalWorkMixin(ControllerCore):
                 return {"actor": ext["actor"], "proposal_json": ext["proposal_json"]}
             return None  # The factory's planner drafts the plan.
         if job["kind"] == "implement":
-            if ext["execution_mode"] == "factory":
+            snapshot = json.loads(root["snapshot_json"] or "{}")
+            mode = snapshot.get("execution_mode", ext["execution_mode"])
+            if mode == "factory":
                 return None
             submission = self._next_submission(root, ext)
             if submission is None:
@@ -120,43 +122,27 @@ class ExternalWorkMixin(ControllerCore):
 
     def work_routes(self, actor=None):
         """Return the operator-approved route catalog grouped by role (no secrets or paths)."""
+        defaults = effective_routes(self.cfg)
+        by_role = permitted_routes_by_role(self.cfg)
         roles = {}
-        for role in ("planner", "critic", "coder", "remediator", "reviewer"):
-            cap = "coder" if role == "remediator" else role
-            default_id = (
-                self.cfg.remediation.get("default_route")
-                or self.cfg.role_routes["coder"]
-                if role == "remediator"
-                else self.cfg.role_routes[role]
-            )
-            items = []
-            for rid, route in self.cfg.routes.items():
-                if cap not in adapter_for(route.harness).roles:
-                    continue
-                is_sim_fake = (
-                    route.harness == "fake" and route.evidence_kind == "simulation"
-                )
-                if role == "remediator":
-                    if route.role not in {"coder", "reviewer"} and not is_sim_fake:
-                        continue
-                elif route.role != role and not is_sim_fake:
-                    continue
-                items.append(
-                    {
-                        "route_id": rid,
-                        "role": route.role,
-                        "harness": route.harness,
-                        "model": route.model,
-                        "effort": route.effort,
-                        "max_cents": route.max_cents,
-                        "evidence_kind": route.evidence_kind,
-                        "is_default": rid == default_id,
-                    }
-                )
-            roles[role] = items
+        for role, route_ids in by_role.items():
+            default_id = defaults[role]
+            roles[role] = [
+                {
+                    "route_id": rid,
+                    "role": self.cfg.routes[rid].role,
+                    "harness": self.cfg.routes[rid].harness,
+                    "model": self.cfg.routes[rid].model,
+                    "effort": self.cfg.routes[rid].effort,
+                    "max_cents": self.cfg.routes[rid].max_cents,
+                    "evidence_kind": self.cfg.routes[rid].evidence_kind,
+                    "is_default": rid == default_id,
+                }
+                for rid in route_ids
+            ]
         return {
             "roles": roles,
-            "defaults": effective_routes(self.cfg),
+            "defaults": defaults,
             "require_distinct_reviewer_model": bool(
                 self.cfg.raw.get("operators", {}).get(
                     "require_distinct_reviewer_model", False
@@ -277,11 +263,16 @@ class ExternalWorkMixin(ControllerCore):
             raise ControllerError(
                 f"nothing to submit to (status: {root['status']}); get the plan approved"
             )
+        ext = self._external_row(wid)
+        snapshot = json.loads(root["snapshot_json"] or "{}")
+        if snapshot.get("execution_mode", ext["execution_mode"]) != "external":
+            raise ControllerError(
+                "work_submit is only allowed when execution_mode is 'external'"
+            )
         if self.store.one(
             "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0", (wid,)
         ):
             raise ControllerError("a candidate is already waiting to be checked")
-        ext = self._external_row(wid)
         bundle_tree = None
         temporary = None
         if bundle is not None:
@@ -370,9 +361,7 @@ class ExternalWorkMixin(ControllerCore):
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
         if not root:
             raise ControllerError("work item not found")
-        ext = self._external_row(wid)
-        if actor is not None and ext and ext["actor"] != actor:
-            raise ControllerError("this work belongs to another contributor")
+        ext = self._owned(wid, actor) if actor is not None else self._external_row(wid)
         view = self.continuation(wid)
         candidate = json.loads(root["candidate_commits"] or "{}").get(root["repo"], {})
         snapshot = json.loads(root["snapshot_json"] or "{}")
@@ -382,11 +371,16 @@ class ExternalWorkMixin(ControllerCore):
             overrides = json.loads(ext["requested_routes_json"] or "{}")
         else:
             overrides = {}
-        mode = ext["execution_mode"] if ext else "factory"
+        mode = snapshot.get("execution_mode") or (
+            ext["execution_mode"] if ext else "factory"
+        )
         external = self._external(wid, root) if root["snapshot_json"] else {}
+        review_phase = external.get("review_phase")
         return {
             "work_item_id": wid,
             "status": root["status"],
+            "ready_for_review": root["status"] == "awaiting_review"
+            and review_phase != "pending",
             "stage": root["presentation_stage"],
             "next": view.get("next_action"),
             "candidate": candidate.get("commit"),
@@ -396,7 +390,7 @@ class ExternalWorkMixin(ControllerCore):
             "route_overrides": overrides,
             "effective_routes": snapshot.get("effective_routes")
             or effective_routes(self.cfg, overrides),
-            "review_phase": external.get("review_phase"),
+            "review_phase": review_phase,
             "outstanding_reviewers": external.get("outstanding_reviewers", []),
             "open_findings": external.get("unresolved_findings", []),
             "awaiting_submission": bool(
@@ -417,6 +411,7 @@ class ExternalWorkMixin(ControllerCore):
             until_states
             or [
                 "awaiting_approval",
+                "ready_for_review",
                 "awaiting_review",
                 "accepted",
                 "failed",
@@ -429,7 +424,19 @@ class ExternalWorkMixin(ControllerCore):
         deadline = time.monotonic() + timeout
         while True:
             status = self.work_status(wid, actor)
-            if status["status"] in targets or time.monotonic() >= deadline:
+            reached = (
+                ("ready_for_review" in targets and status["ready_for_review"])
+                or (
+                    status["status"] == "awaiting_review"
+                    and "awaiting_review" in targets
+                    and status.get("review_phase") != "pending"
+                )
+                or (
+                    status["status"] != "awaiting_review"
+                    and status["status"] in targets
+                )
+            )
+            if reached or time.monotonic() >= deadline:
                 return status
             time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
 
@@ -438,9 +445,7 @@ class ExternalWorkMixin(ControllerCore):
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
         if not root:
             raise ControllerError("work item not found")
-        ext = self._external_row(wid)
-        if actor is not None and ext and ext["actor"] != actor:
-            raise ControllerError("this work belongs to another contributor")
+        ext = self._owned(wid, actor) if actor is not None else self._external_row(wid)
         snapshot = json.loads(root["snapshot_json"] or "{}")
         plan = json.loads(root["plan_json"] or "{}")
         candidate_map = json.loads(root["candidate_commits"] or "{}")
@@ -473,11 +478,14 @@ class ExternalWorkMixin(ControllerCore):
             pr_num = self._created_pr(wid, root["repo"])
             if pr_num:
                 pr_info = {"number": pr_num, "url": ""}
+        review_phase = external.get("review_phase")
         return {
             "work_item_id": wid,
             "status": root["status"],
-            "ready_for_review": root["status"] == "awaiting_review",
-            "execution_mode": ext["execution_mode"] if ext else "factory",
+            "ready_for_review": root["status"] == "awaiting_review"
+            and review_phase != "pending",
+            "execution_mode": snapshot.get("execution_mode")
+            or (ext["execution_mode"] if ext else "factory"),
             "candidate_sha": candidate_sha,
             "base_sha": snapshot.get("base"),
             "pr_number": pr_info.get("number"),
@@ -489,9 +497,12 @@ class ExternalWorkMixin(ControllerCore):
             "diff_truncated": diff_truncated,
             "check_results": check_results,
             "external_reviews": external,
-            "review_phase": external.get("review_phase"),
+            "review_phase": review_phase,
             "outstanding_reviewers": external.get("outstanding_reviewers", []),
             "remediation_log": remediation_log,
+            "remediation_failed": any(
+                entry["status"] == "failed" for entry in remediation_log
+            ),
             "unresolved_items": external.get("unresolved_findings", []),
         }
 
@@ -645,6 +656,11 @@ class ExternalWorkMixin(ControllerCore):
             "logical_id": rev_logical,
             "version": version,
         }
+        prior_jobs = {
+            job["id"]: job["status"]
+            for job in self.jobs(wid)
+            if job["kind"] in {"check", "review"}
+        }
         self.store.execute(
             """INSERT INTO jobs(id,work_item_id,kind,status,spec_json,depends_on,
             reserved_cents,plan_version,logical_id,position)
@@ -708,13 +724,7 @@ class ExternalWorkMixin(ControllerCore):
                 "pending",
                 json.dumps(findings),
                 root["candidate_commits"],
-                json.dumps(
-                    {
-                        job["id"]: job["status"]
-                        for job in self.jobs(wid)
-                        if job["kind"] in {"check", "review"}
-                    }
-                ),
+                json.dumps(prior_jobs),
                 now_iso(),
             ),
         )
@@ -748,9 +758,6 @@ class ExternalWorkMixin(ControllerCore):
             wid = root["id"]
             if root["origin"].startswith("improvement:") or not self._external_row(wid):
                 continue
-            pr_number = self._created_pr(wid, root["repo"])
-            if not pr_number:
-                continue
             candidate_sha = (
                 json.loads(root["candidate_commits"] or "{}")
                 .get(root["repo"], {})
@@ -758,28 +765,54 @@ class ExternalWorkMixin(ControllerCore):
             )
             if not candidate_sha:
                 continue
-            recorded = self.store.one(
-                "SELECT at FROM external_reviews WHERE root_id=? AND candidate=?",
-                (wid, candidate_sha),
-            )
-            if recorded:
-                age = (
-                    datetime.now(UTC) - datetime.fromisoformat(recorded["at"])
-                ).total_seconds()
-                if age < cfg["poll_interval_seconds"]:
-                    continue
+            timeout_marker = f"remediation:timeout:{wid}:{candidate_sha}"
+            cap_marker = f"remediation:cap:{wid}:{candidate_sha}"
+            if self.store.get_op(timeout_marker, "") or self.store.get_op(
+                cap_marker, ""
+            ):
+                continue
             wait_key = f"remediation:wait_start:{wid}:{candidate_sha}"
             wait_started = self.store.get_op(wait_key, "")
             if not wait_started:
                 wait_started = now_iso()
                 self.store.set_op(wait_key, wait_started, "controller")
-            elif cfg["wait_timeout_seconds"] > 0:
+            timed_out = False
+            if cfg["wait_timeout_seconds"] > 0:
                 elapsed = (
                     datetime.now(UTC) - datetime.fromisoformat(wait_started)
                 ).total_seconds()
-                if elapsed >= cfg["wait_timeout_seconds"]:
-                    timeout_marker = f"remediation:timeout:{wid}:{candidate_sha}"
-                    if not self.store.get_op(timeout_marker, ""):
+                timed_out = elapsed >= cfg["wait_timeout_seconds"]
+            pr_number = self._created_pr(wid, root["repo"])
+            if not pr_number:
+                if timed_out:
+                    self.store.set_op(timeout_marker, "1", "controller")
+                    self.store.audit(
+                        "controller",
+                        "remediation.wait_timeout",
+                        {
+                            "root": wid,
+                            "candidate": candidate_sha,
+                            "reason": "pull request unavailable before wait timeout",
+                            "wait_timeout_seconds": cfg["wait_timeout_seconds"],
+                        },
+                    )
+                continue
+            recorded = self.store.one(
+                "SELECT at FROM external_reviews WHERE root_id=? AND candidate=?",
+                (wid, candidate_sha),
+            )
+            should_poll = True
+            if recorded and not timed_out:
+                age = (
+                    datetime.now(UTC) - datetime.fromisoformat(recorded["at"])
+                ).total_seconds()
+                if age < cfg["poll_interval_seconds"]:
+                    should_poll = False
+            if should_poll:
+                try:
+                    external = self.read_pr_evidence(wid, pr_number, "controller")
+                except ControllerError:
+                    if timed_out:
                         self.store.set_op(timeout_marker, "1", "controller")
                         self.store.audit(
                             "controller",
@@ -787,63 +820,61 @@ class ExternalWorkMixin(ControllerCore):
                             {
                                 "root": wid,
                                 "candidate": candidate_sha,
+                                "reason": "pull request evidence unavailable before wait timeout",
                                 "wait_timeout_seconds": cfg["wait_timeout_seconds"],
                             },
                         )
                     continue
-            try:
-                external = self.read_pr_evidence(wid, pr_number, "controller")
-            except ControllerError:
+            else:
+                external = self._external(wid, root)
+            outstanding = external.get("outstanding_reviewers", [])
+            if outstanding and not timed_out:
                 continue
-            disposed_ids = set()
-            for row in self.store.query(
-                "SELECT findings_json,dispositions_json FROM remediation_passes "
-                "WHERE root_id=? AND candidate_sha=? AND status='succeeded'",
-                (wid, candidate_sha),
-            ):
-                dispositions = json.loads(row["dispositions_json"] or "[]")
-                if dispositions:
-                    disposed_ids.update(
-                        str(d.get("thread_id"))
-                        for d in dispositions
-                        if isinstance(d, dict)
-                        and d.get("thread_id")
-                        and d.get("disposition") in {"applied", "declined"}
+            actionable = external.get("actionable_findings", [])
+            if not actionable:
+                if timed_out and outstanding:
+                    self.store.set_op(timeout_marker, "1", "controller")
+                    self.store.audit(
+                        "controller",
+                        "remediation.wait_timeout",
+                        {
+                            "root": wid,
+                            "candidate": candidate_sha,
+                            "outstanding_reviewers": outstanding,
+                            "wait_timeout_seconds": cfg["wait_timeout_seconds"],
+                        },
                     )
-                else:
-                    disposed_ids.update(
-                        str(f.get("thread_id"))
-                        for f in json.loads(row["findings_json"] or "[]")
-                        if isinstance(f, dict) and f.get("thread_id")
-                    )
-            unresolved = [
-                f
-                for f in external.get("unresolved_findings", [])
-                if f.get("thread_id") not in disposed_ids
-            ]
-            if not unresolved:
                 continue
             passes = self.store.query(
                 "SELECT id FROM remediation_passes WHERE root_id=?", (wid,)
             )
             if len(passes) >= cfg["max_passes"]:
-                marker = f"remediation:cap:{wid}:{candidate_sha}"
-                if not self.store.get_op(marker, ""):
-                    self.store.set_op(marker, "1", "controller")
+                self.store.set_op(cap_marker, "1", "controller")
+                self.store.audit(
+                    "controller",
+                    "remediation.cap_reached",
+                    {
+                        "root": wid,
+                        "candidate": candidate_sha,
+                        "passes": len(passes),
+                    },
+                )
+                continue
+            try:
+                pass_id = self.trigger_remediation(wid, actionable, actor="controller")
+                triggered.append({"root": wid, "pass_id": pass_id})
+            except ControllerError:
+                if timed_out:
+                    self.store.set_op(timeout_marker, "1", "controller")
                     self.store.audit(
                         "controller",
-                        "remediation.cap_reached",
+                        "remediation.wait_timeout",
                         {
                             "root": wid,
                             "candidate": candidate_sha,
-                            "passes": len(passes),
+                            "wait_timeout_seconds": cfg["wait_timeout_seconds"],
                         },
                     )
-                continue
-            try:
-                pass_id = self.trigger_remediation(wid, unresolved, actor="controller")
-                triggered.append({"root": wid, "pass_id": pass_id})
-            except ControllerError:
                 continue
         return triggered
 
