@@ -181,6 +181,27 @@ No supervisor calls occur on polling, heartbeats or idle refreshes. Failures lea
 events visible and pending. Unknown failed-call usage consumes the per-call
 reservation; there is no automatic larger-model fallback.
 
+### Review remediation
+
+Review remediation is off unless the operator enables it. It is limited to two
+passes and uses the routes, scope, budget, and deadline pinned by approval.
+
+```toml
+[remediation]
+enabled = false
+max_passes = 2
+wait_timeout_seconds = 900
+poll_interval_seconds = 30
+required_reviewers = ["cursor-bugbot", "devin-ai-integration"]
+default_route = "coder-route"
+
+[prompts]
+# remediator = "prompts/remediator.md"
+```
+
+Keep remediation disabled until the separate-checkout live qualification has
+covered an applied fix, a reasoned decline, a failed fix, and early acceptance.
+
 ### Evidence-driven quality observer
 
 The optional per-repository quality observer turns agent history into a bounded

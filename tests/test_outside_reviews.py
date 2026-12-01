@@ -144,15 +144,39 @@ def test_inspect_pr_reads_reviews_and_comments(monkeypatch):
                 "html_url": "https://github.com/acme/tool/pull/5#r1",
             }
         ],
-        "repos/acme/tool/pulls/5/comments?per_page=100": [
-            {
-                "user": {"login": "cursor[bot]"},
-                "path": "app.py",
-                "line": 12,
-                "commit_id": SHA,
-                "body": "Possible None dereference",
+        "graphql": {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "pageInfo": {"hasNextPage": False, "endCursor": None},
+                            "nodes": [
+                                {
+                                    "id": "thread-1",
+                                    "isResolved": False,
+                                    "isOutdated": False,
+                                    "path": "app.py",
+                                    "line": 12,
+                                    "comments": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "id": "comment-1",
+                                                "author": {"login": "cursor[bot]"},
+                                                "commit": {"oid": SHA},
+                                                "createdAt": "2026-10-15T08:00:00Z",
+                                                "body": "Possible None dereference",
+                                                "url": "",
+                                            }
+                                        ],
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                }
             }
-        ],
+        },
     }
     monkeypatch.setattr(code_host, "api", lambda path, *a: responses[path])
     evidence = code_host.handle(
@@ -160,14 +184,15 @@ def test_inspect_pr_reads_reviews_and_comments(monkeypatch):
     )["evidence"]
     assert evidence["reviews"][0]["author"] == "devin-ai-integration[bot]"
     assert evidence["reviews"][0]["state"] == "APPROVED"
-    assert evidence["review_comments"][0] == {
-        "author": "cursor[bot]",
+    assert evidence["review_threads"][0] == {
+        "thread_id": "thread-1",
+        "resolved": False,
+        "outdated": False,
         "path": "app.py",
         "line": 12,
-        "commit_id": SHA,
-        "created_at": "",
-        "body": "Possible None dereference",
-        "url": "",
+        "comments": responses["graphql"]["data"]["repository"]["pullRequest"][
+            "reviewThreads"
+        ]["nodes"][0]["comments"]["nodes"],
     }
 
 

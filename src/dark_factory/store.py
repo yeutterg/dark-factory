@@ -335,6 +335,8 @@ class Store:
             candidate_sha TEXT NOT NULL, new_sha TEXT, attempt_id TEXT,
             status TEXT NOT NULL, findings_json TEXT NOT NULL DEFAULT '[]',
             dispositions_json TEXT NOT NULL DEFAULT '[]',
+            prior_candidate_json TEXT NOT NULL DEFAULT '{}',
+            prior_jobs_json TEXT NOT NULL DEFAULT '{}', failure TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL, completed_at TEXT,
             FOREIGN KEY(root_id) REFERENCES work_items(id));
         CREATE TABLE IF NOT EXISTS improvement_signals (
@@ -482,7 +484,21 @@ class Store:
             ("requested_routes_json", "TEXT NOT NULL DEFAULT '{}'"),
         ):
             if column not in ext_columns:
-                self.conn.execute(f"ALTER TABLE external_work ADD COLUMN {column} {kind}")
+                self.conn.execute(
+                    f"ALTER TABLE external_work ADD COLUMN {column} {kind}"
+                )
+        remediation_columns = {
+            row[1] for row in self.conn.execute("PRAGMA table_info(remediation_passes)")
+        }
+        for column, kind in (
+            ("prior_candidate_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("prior_jobs_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("failure", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in remediation_columns:
+                self.conn.execute(
+                    f"ALTER TABLE remediation_passes ADD COLUMN {column} {kind}"
+                )
         # Jobs created before these columns existed carry the same facts in spec_json
         # and a numeric position prefix in their identifier.
         self.conn.execute(

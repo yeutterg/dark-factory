@@ -78,6 +78,8 @@ def test_code_host_adapter_runs_offline_with_stubbed_gh(tmp_path):
         " print(json.dumps({'total_count':0,'check_runs':[]}))\n"
         "elif path.endswith('/status?per_page=100'):\n"
         " print(json.dumps({'total_count':0,'statuses':[]}))\n"
+        "elif 'graphql' in sys.argv:\n"
+        " print(json.dumps({'data':{'repository':{'pullRequest':{'reviewThreads':{'pageInfo':{'hasNextPage':False,'endCursor':None},'nodes':[]}}}}}))\n"
         "else:\n"
         " print('[]')\n"
     )

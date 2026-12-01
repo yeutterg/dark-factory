@@ -1230,9 +1230,9 @@ class IssueScreen(FactoryScreen):
                 f"{role}: {rid}" + (" (override)" if role in overrides else "")
                 for role, rid in eff_routes.items()
             ]
-            mode = plan_meta.get("execution_mode") or (
-                item.get("packet") or {}
-            ).get("execution_mode")
+            mode = plan_meta.get("execution_mode") or (item.get("packet") or {}).get(
+                "execution_mode"
+            )
             if mode:
                 lines.insert(0, f"execution mode: {mode}")
             out.append_text(_bullet_list("stage routes", lines))

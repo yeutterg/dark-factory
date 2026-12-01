@@ -34,6 +34,7 @@ class JobStatus(StrEnum):
     INTERRUPTED = "interrupted"  # Its attempt stopped; it may continue from saved work.
     SUPERSEDED = "superseded"
     SUPERSEDED_BY_REPAIR = "superseded_by_repair"
+    SUPERSEDED_BY_REMEDIATION = "superseded_by_remediation"
     NOT_NEEDED = "not_needed"
 
 

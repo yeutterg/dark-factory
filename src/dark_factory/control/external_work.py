@@ -124,7 +124,8 @@ class ExternalWorkMixin(ControllerCore):
         for role in ("planner", "critic", "coder", "remediator", "reviewer"):
             cap = "coder" if role == "remediator" else role
             default_id = (
-                self.cfg.remediation.get("default_route") or self.cfg.role_routes["coder"]
+                self.cfg.remediation.get("default_route")
+                or self.cfg.role_routes["coder"]
                 if role == "remediator"
                 else self.cfg.role_routes[role]
             )
@@ -163,7 +164,9 @@ class ExternalWorkMixin(ControllerCore):
             ),
         }
 
-    def work_start(self, repo, number, actor, title="", body="", execution_mode="external"):
+    def work_start(
+        self, repo, number, actor, title="", body="", execution_mode="external"
+    ):
         if execution_mode not in {"external", "factory"}:
             raise ControllerError("execution_mode must be 'external' or 'factory'")
         known = {r["id"] for r in self.store.query("SELECT id FROM work_items")}
@@ -177,6 +180,7 @@ class ExternalWorkMixin(ControllerCore):
         if simulation_only and (title or body):
             issue.update(title=title, body=body, is_root=True)
         wid = self.intake_issues([issue], actor)[0]
+        existing_external = self._external_row(wid)
         if wid in known and not self._external_row(wid):
             # A contributor may not take over work an operator started or a person
             # already decided on; only a root it created is its own.
@@ -189,15 +193,9 @@ class ExternalWorkMixin(ControllerCore):
             (wid, actor, execution_mode, now_iso()),
         )
         ext = self._owned(wid, actor)
-        root = self.store.one("SELECT status FROM work_items WHERE id=?", (wid,))
-        if (
-            ext["execution_mode"] != execution_mode
-            and root
-            and root["status"] in {"selected", "planning", "awaiting_approval"}
-        ):
-            self.store.execute(
-                "UPDATE external_work SET execution_mode=? WHERE root_id=?",
-                (execution_mode, wid),
+        if existing_external and ext["execution_mode"] != execution_mode:
+            raise ControllerError(
+                "work_start cannot change an existing root's execution mode"
             )
         return self.work_status(wid, actor)
 
@@ -208,6 +206,14 @@ class ExternalWorkMixin(ControllerCore):
         """Submit a plan draft, or ask the factory's planner for one. Critique and a
         person's approval follow either way; no code is written before that."""
         self._owned(wid, actor)
+        root = self.store.one("SELECT snapshot_json FROM work_items WHERE id=?", (wid,))
+        if (execution_mode is not None or route_overrides is not None) and root[
+            "snapshot_json"
+        ]:
+            raise ControllerError(
+                "work item is not eligible: execution mode and routes are pinned "
+                "once planning has started"
+            )
         if execution_mode is not None:
             if execution_mode not in {"external", "factory"}:
                 raise ControllerError("execution_mode must be 'external' or 'factory'")
@@ -377,6 +383,7 @@ class ExternalWorkMixin(ControllerCore):
         else:
             overrides = {}
         mode = ext["execution_mode"] if ext else "factory"
+        external = self._external(wid, root) if root["snapshot_json"] else {}
         return {
             "work_item_id": wid,
             "status": root["status"],
@@ -387,7 +394,11 @@ class ExternalWorkMixin(ControllerCore):
             "contributor": ext["actor"] if ext else None,
             "execution_mode": mode,
             "route_overrides": overrides,
-            "effective_routes": effective_routes(self.cfg, overrides),
+            "effective_routes": snapshot.get("effective_routes")
+            or effective_routes(self.cfg, overrides),
+            "review_phase": external.get("review_phase"),
+            "outstanding_reviewers": external.get("outstanding_reviewers", []),
+            "open_findings": external.get("unresolved_findings", []),
             "awaiting_submission": bool(
                 ext
                 and mode == "external"
@@ -414,7 +425,7 @@ class ExternalWorkMixin(ControllerCore):
                 "interrupted",
             ]
         )
-        timeout = min(max(0.0, float(timeout_seconds)), 60.0)
+        timeout = min(max(0.0, float(timeout_seconds)), 20.0)
         deadline = time.monotonic() + timeout
         while True:
             status = self.work_status(wid, actor)
@@ -436,12 +447,13 @@ class ExternalWorkMixin(ControllerCore):
         candidate = candidate_map.get(root["repo"], {})
         candidate_sha = candidate.get("commit")
         diff_text = ""
-        diff_path = None
+        diff_truncated = False
         if candidate.get("archive"):
             patch = self.store.resolve_path(candidate["archive"]) / "diff.patch"
             if patch.is_file():
-                diff_path = str(patch)
-                diff_text = patch.read_text(errors="replace")[:65536]
+                full_diff = patch.read_text(errors="replace")
+                diff_truncated = len(full_diff) > 65536
+                diff_text = full_diff[:65536]
         check_results = []
         for job in self.jobs(wid):
             if job["kind"] == "check" and job["status"] == "succeeded":
@@ -474,9 +486,11 @@ class ExternalWorkMixin(ControllerCore):
             "effective_routes": snapshot.get("effective_routes")
             or effective_routes(self.cfg, snapshot.get("route_overrides")),
             "diff": diff_text,
-            "diff_path": diff_path,
+            "diff_truncated": diff_truncated,
             "check_results": check_results,
             "external_reviews": external,
+            "review_phase": external.get("review_phase"),
+            "outstanding_reviewers": external.get("outstanding_reviewers", []),
             "remediation_log": remediation_log,
             "unresolved_items": external.get("unresolved_findings", []),
         }
@@ -502,7 +516,9 @@ class ExternalWorkMixin(ControllerCore):
             elif isinstance(item, dict) and str(item.get("body") or "").strip():
                 normalized.append(
                     {
-                        "thread_id": str(item.get("thread_id") or f"feedback:{idx + 1}"),
+                        "thread_id": str(
+                            item.get("thread_id") or f"feedback:{idx + 1}"
+                        ),
                         "author": actor,
                         "path": str(item.get("path") or ""),
                         "line": item.get("line"),
@@ -511,7 +527,9 @@ class ExternalWorkMixin(ControllerCore):
                     }
                 )
             else:
-                raise ControllerError("each finding must be a non-empty string or object with body")
+                raise ControllerError(
+                    "each finding must be a non-empty string or object with body"
+                )
         self.trigger_remediation(wid, normalized, actor=actor)
         return self.work_status(wid, actor)
 
@@ -519,6 +537,8 @@ class ExternalWorkMixin(ControllerCore):
     def trigger_remediation(self, wid, findings, actor="controller"):
         """Schedule one bounded remediation pass + check for an awaiting_review root."""
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        if not self.cfg.remediation["enabled"]:
+            raise ControllerError("remediation is disabled")
         if not root or root["status"] != "awaiting_review":
             raise ControllerError("remediation requires a root awaiting review")
         if not self._approval_current(root):
@@ -535,7 +555,9 @@ class ExternalWorkMixin(ControllerCore):
         if datetime.fromisoformat(snapshot["deadline"]) <= datetime.now(UTC):
             raise ControllerError("root deadline expired")
         remaining_budget = (
-            root["spending_ceiling_cents"] - root["spent_cents"] - root["reserved_cents"]
+            root["spending_ceiling_cents"]
+            - root["spent_cents"]
+            - root["reserved_cents"]
         )
         if remaining_budget <= 0:
             raise ControllerError("remaining root allowance cannot fund remediation")
@@ -554,19 +576,25 @@ class ExternalWorkMixin(ControllerCore):
         )
         pos = (pos_row["p"] if pos_row else 0) + 1
         rem_route = selected_route(
-            self.cfg, "remediator", snapshot.get("route_overrides")
+            self.cfg, "remediator", snapshot.get("effective_routes")
         )
         rev_route = selected_route(
-            self.cfg, "reviewer", snapshot.get("route_overrides")
+            self.cfg, "reviewer", snapshot.get("effective_routes")
         )
         rev_budget = min(
             50,
             max(0, remaining_budget),
             *([rev_route.max_cents] if rev_route and rev_route.max_cents else []),
         )
+        if rev_budget <= 0 or remaining_budget <= rev_budget:
+            raise ControllerError(
+                "remaining root allowance cannot fund remediation and review"
+            )
         rem_budget = min(
             200,
-            max(1, remaining_budget - rev_budget) if remaining_budget > rev_budget else remaining_budget,
+            max(1, remaining_budget - rev_budget)
+            if remaining_budget > rev_budget
+            else remaining_budget,
             *([rem_route.max_cents] if rem_route and rem_route.max_cents else []),
         )
         rem_spec = {
@@ -669,8 +697,9 @@ class ExternalWorkMixin(ControllerCore):
             ),
         )
         self.store.execute(
-            """INSERT INTO remediation_passes(id,root_id,pass_number,candidate_sha,status,findings_json,created_at)
-            VALUES (?,?,?,?,?,?,?)""",
+            """INSERT INTO remediation_passes(id,root_id,pass_number,candidate_sha,status,
+            findings_json,prior_candidate_json,prior_jobs_json,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
             (
                 pass_id,
                 wid,
@@ -678,6 +707,14 @@ class ExternalWorkMixin(ControllerCore):
                 candidate_sha,
                 "pending",
                 json.dumps(findings),
+                root["candidate_commits"],
+                json.dumps(
+                    {
+                        job["id"]: job["status"]
+                        for job in self.jobs(wid)
+                        if job["kind"] in {"check", "review"}
+                    }
+                ),
                 now_iso(),
             ),
         )
@@ -709,6 +746,8 @@ class ExternalWorkMixin(ControllerCore):
             "SELECT * FROM work_items WHERE status='awaiting_review'"
         ):
             wid = root["id"]
+            if root["origin"].startswith("improvement:") or not self._external_row(wid):
+                continue
             pr_number = self._created_pr(wid, root["repo"])
             if not pr_number:
                 continue
@@ -767,7 +806,9 @@ class ExternalWorkMixin(ControllerCore):
                     disposed_ids.update(
                         str(d.get("thread_id"))
                         for d in dispositions
-                        if isinstance(d, dict) and d.get("thread_id")
+                        if isinstance(d, dict)
+                        and d.get("thread_id")
+                        and d.get("disposition") in {"applied", "declined"}
                     )
                 else:
                     disposed_ids.update(
@@ -792,7 +833,11 @@ class ExternalWorkMixin(ControllerCore):
                     self.store.audit(
                         "controller",
                         "remediation.cap_reached",
-                        {"root": wid, "candidate": candidate_sha, "passes": len(passes)},
+                        {
+                            "root": wid,
+                            "candidate": candidate_sha,
+                            "passes": len(passes),
+                        },
                     )
                 continue
             try:
@@ -842,7 +887,11 @@ class ExternalWorkMixin(ControllerCore):
             )
             prev_info["head_sha"] = candidate["commit"]
             self.store.set_op(marker, json.dumps(prev_info), "controller")
-            return {"root": root["id"], "published": prev_info.get("url", ""), "updated": True}
+            return {
+                "root": root["id"],
+                "published": prev_info.get("url", ""),
+                "updated": True,
+            }
         self.external_action(
             root["id"],
             "push_branch",

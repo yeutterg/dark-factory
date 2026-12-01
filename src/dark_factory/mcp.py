@@ -20,6 +20,28 @@ TOOLS = {
     "work_feedback": ("work-feedback", ("work_item_id", "findings")),
 }
 
+SCHEMAS = {
+    "repo": {"type": "string", "pattern": r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"},
+    "number": {"type": "integer", "minimum": 1},
+    "title": {"type": "string"},
+    "body": {"type": "string"},
+    "execution_mode": {"type": "string", "enum": ["external", "factory"]},
+    "work_item_id": {"type": "string", "minLength": 1},
+    "proposal": {"type": "object"},
+    "route_overrides": {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+    },
+    "bundle": {"type": "string"},
+    "until_states": {"type": "array", "items": {"type": "string"}},
+    "timeout_seconds": {"type": "number", "minimum": 0, "maximum": 20},
+    "findings": {
+        "type": "array",
+        "minItems": 1,
+        "items": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+    },
+}
+
 
 def definitions():
     return [
@@ -28,7 +50,7 @@ def definitions():
             "description": f"Dark Factory contributor operation {command}",
             "inputSchema": {
                 "type": "object",
-                "properties": {key: {} for key in params},
+                "properties": {key: SCHEMAS[key] for key in params},
                 "additionalProperties": False,
             },
         }

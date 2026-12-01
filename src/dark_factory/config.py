@@ -1280,7 +1280,11 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     prompts_raw = raw.get("prompts", {})
     if not isinstance(prompts_raw, dict):
         raise ConfigError("prompts must be a table")
-    _fields(prompts_raw, {"planner", "critic", "coder", "reviewer"}, "prompts")
+    _fields(
+        prompts_raw,
+        {"planner", "critic", "coder", "remediator", "reviewer"},
+        "prompts",
+    )
     if not all(isinstance(v, str) and v for v in prompts_raw.values()):
         raise ConfigError("prompt paths must be non-empty strings")
     # Files named here replace a role's guidance. The factory's output contract is
@@ -1365,8 +1369,8 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     )
     if "enabled" in remediation:
         _require(remediation, "enabled", bool)
-    if _integer(remediation, "max_passes", 2, 0) > 5:
-        raise ConfigError("remediation.max_passes must be <= 5")
+    if _integer(remediation, "max_passes", 2, 0) > 2:
+        raise ConfigError("remediation.max_passes must be <= 2")
     _integer(remediation, "wait_timeout_seconds", 900, 0)
     _integer(remediation, "poll_interval_seconds", 30, 1)
     req_reviewers = remediation.get("required_reviewers", [])
@@ -1374,6 +1378,11 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         isinstance(r, str) and r.strip() for r in req_reviewers
     ):
         raise ConfigError("remediation.required_reviewers must be a list of names")
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37})(?:\[bot\])?", r)
+        for r in req_reviewers
+    ):
+        raise ConfigError("remediation.required_reviewers contains an invalid bot name")
     default_remediator = remediation.get("default_route")
     if default_remediator is not None:
         if not isinstance(default_remediator, str) or default_remediator not in routes:
@@ -1382,6 +1391,10 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
 
         if "coder" not in _adapter_for(routes[default_remediator].harness).roles:
             raise ConfigError("remediation.default_route harness must support coding")
+    if remediation.get("enabled", False) and not req_reviewers:
+        raise ConfigError(
+            "remediation.required_reviewers is required when remediation is enabled"
+        )
     disk = raw.get("disk", {})
     if not isinstance(disk, dict):
         raise ConfigError("disk must be a table")

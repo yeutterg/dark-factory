@@ -292,7 +292,9 @@ def validate_route_overrides(cfg, overrides):
         if role not in OVERRIDABLE_ROLES:
             raise ControllerError(f"unsupported stage role {role!r}")
         if not isinstance(route_id, str) or route_id not in cfg.routes:
-            raise ControllerError(f"unknown or unapproved route {route_id!r} for {role}")
+            raise ControllerError(
+                f"unknown or unapproved route {route_id!r} for {role}"
+            )
         route = cfg.routes[route_id]
         cap = "coder" if role == "remediator" else role
         if cap not in adapter_for(route.harness).roles:
@@ -310,14 +312,23 @@ def validate_route_overrides(cfg, overrides):
         clean[role] = route_id
     if cfg.raw.get("operators", {}).get("require_distinct_reviewer_model", False):
         coder = cfg.routes[clean.get("coder", cfg.role_routes["coder"])]
+        remediator = cfg.routes[
+            clean.get("remediator", cfg.remediation.get("default_route") or coder.id)
+        ]
         reviewer = cfg.routes[clean.get("reviewer", cfg.role_routes["reviewer"])]
-        if (coder.provider, coder.model) == (reviewer.provider, reviewer.model) and not (
-            coder.harness == "fake"
-            and coder.evidence_kind == "simulation"
-            and reviewer.harness == "fake"
-            and reviewer.evidence_kind == "simulation"
-        ):
-            raise ControllerError("reviewer route must use a distinct model from coder")
+        for contributor, label in ((coder, "coder"), (remediator, "remediator")):
+            if (contributor.provider, contributor.model) == (
+                reviewer.provider,
+                reviewer.model,
+            ) and not (
+                contributor.harness == "fake"
+                and contributor.evidence_kind == "simulation"
+                and reviewer.harness == "fake"
+                and reviewer.evidence_kind == "simulation"
+            ):
+                raise ControllerError(
+                    f"reviewer route must use a distinct model from {label}"
+                )
     return clean
 
 
@@ -326,9 +337,7 @@ def effective_routes(cfg, overrides=None):
     overrides = overrides or {}
     coder_id = overrides.get("coder") or cfg.role_routes["coder"]
     remediator_id = (
-        overrides.get("remediator")
-        or cfg.remediation.get("default_route")
-        or coder_id
+        overrides.get("remediator") or cfg.remediation.get("default_route") or coder_id
     )
     return {
         "planner": overrides.get("planner") or cfg.role_routes["planner"],

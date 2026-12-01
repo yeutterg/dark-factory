@@ -233,7 +233,11 @@ def push_branch(op, repo, payload, result):
         existing = None
     if existing:
         if existing == expected:
-            result["evidence"] = {"observed": True, "branch": branch, "head_sha": expected}
+            result["evidence"] = {
+                "observed": True,
+                "branch": branch,
+                "head_sha": expected,
+            }
             return
         parent_sha = payload.get("parent_sha")
         if not (isinstance(parent_sha, str) and parent_sha == existing):
@@ -265,6 +269,71 @@ def repository(value):
     return value
 
 
+def review_threads(repo, number):
+    """Fetch complete thread-level review evidence through GitHub GraphQL."""
+    owner, name = repo.split("/", 1)
+    query = """
+    query($owner:String!,$name:String!,$number:Int!,$cursor:String) {
+      repository(owner:$owner,name:$name) {
+        pullRequest(number:$number) {
+          reviewThreads(first:100,after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id isResolved isOutdated path line originalLine
+              comments(first:100) {
+                pageInfo { hasNextPage }
+                nodes { id body createdAt url commit { oid } author { login } }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+    cursor = None
+    nodes = []
+    while True:
+        response = api(
+            "graphql",
+            "POST",
+            {
+                "query": query,
+                "variables": {
+                    "owner": owner,
+                    "name": name,
+                    "number": number,
+                    "cursor": cursor,
+                },
+            },
+        )
+        if response.get("errors"):
+            raise ContractError("GitHub review thread query was incomplete")
+        try:
+            connection = response["data"]["repository"]["pullRequest"]["reviewThreads"]
+        except (KeyError, TypeError) as exc:
+            raise ContractError("GitHub review thread query was incomplete") from exc
+        for thread in connection.get("nodes") or []:
+            comments = thread.get("comments") or {}
+            if (comments.get("pageInfo") or {}).get("hasNextPage"):
+                raise ContractError("GitHub review thread comments were incomplete")
+            nodes.append(
+                {
+                    "thread_id": thread.get("id", ""),
+                    "resolved": bool(thread.get("isResolved")),
+                    "outdated": bool(thread.get("isOutdated")),
+                    "path": thread.get("path") or "",
+                    "line": thread.get("line") or thread.get("originalLine"),
+                    "comments": comments.get("nodes") or [],
+                }
+            )
+        page = connection.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            return nodes
+        cursor = page.get("endCursor")
+        if not cursor:
+            raise ContractError("GitHub review thread pagination was incomplete")
+
+
 def handle(request):
     validate_request(request)
     op = request["operation"]
@@ -287,12 +356,11 @@ def handle(request):
         checks = api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
         statuses = api(f"repos/{repo}/commits/{sha}/status?per_page=100")
         reviews = api(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
-        comments = api(f"repos/{repo}/pulls/{number}/comments?per_page=100")
+        threads = review_threads(repo, number)
         if (
             checks.get("total_count", 0) > 100
             or statuses.get("total_count", 0) > 100
             or len(reviews) >= 100
-            or len(comments) >= 100
         ):
             raise ContractError(
                 "check or review pagination exceeds bootstrap limit; required evidence incomplete"
@@ -321,37 +389,7 @@ def handle(request):
                 }
                 for review in reviews
             ],
-            "review_comments": [
-                {
-                    "author": (comment.get("user") or {}).get("login", ""),
-                    "path": comment.get("path", ""),
-                    "line": comment.get("line") or comment.get("original_line"),
-                    "commit_id": comment.get("commit_id", ""),
-                    "created_at": comment.get("created_at", ""),
-                    "body": comment.get("body") or "",
-                    "url": comment.get("html_url", ""),
-                    **(
-                        {"id": comment["id"]}
-                        if comment.get("id") is not None
-                        else {}
-                    ),
-                    **(
-                        {
-                            "thread_id": str(
-                                comment.get("in_reply_to_id") or comment.get("id")
-                            )
-                        }
-                        if comment.get("in_reply_to_id") or comment.get("id")
-                        else {}
-                    ),
-                    **(
-                        {"resolved": bool(comment["resolved"])}
-                        if "resolved" in comment
-                        else {}
-                    ),
-                }
-                for comment in comments
-            ],
+            "review_threads": threads,
             "required_check_policy": "unknown; GitHub branch/ruleset requirements must be checked by the human merger",
         }
     elif op == "list_open_prs":

@@ -109,7 +109,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--actor", default="operator")
     p_approve = sub.add_parser("approve")
     p_approve.add_argument("work_item_id")
-    p_approve.add_argument("--route-overrides", default=None, help="JSON map of role -> route_id")
+    p_approve.add_argument(
+        "--route-overrides", default=None, help="JSON map of role -> route_id"
+    )
     p_approve.add_argument("--actor", default="operator")
     p_reject = sub.add_parser("reject")
     p_reject.add_argument("work_item_id")
@@ -190,13 +192,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_ws.add_argument("number", type=int)
     p_ws.add_argument("--title", default="")
     p_ws.add_argument("--body", default="")
-    p_ws.add_argument("--execution-mode", default="external", choices=["external", "factory"])
+    p_ws.add_argument(
+        "--execution-mode", default="external", choices=["external", "factory"]
+    )
     p_ws.add_argument("--actor", default="contributor")
     p_wp = sub.add_parser("work-plan", help="Submit a plan draft or ask for one")
     p_wp.add_argument("work_item_id")
     p_wp.add_argument("--proposal", default="", help="JSON plan draft")
     p_wp.add_argument("--execution-mode", default=None, choices=["external", "factory"])
-    p_wp.add_argument("--route-overrides", default=None, help="JSON map of role -> route_id")
+    p_wp.add_argument(
+        "--route-overrides", default=None, help="JSON map of role -> route_id"
+    )
     p_wp.add_argument("--actor", default="contributor")
     for name, text in (
         ("work-checkout", "Get a factory-owned worktree for approved work"),
@@ -214,7 +220,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ww.add_argument("--until-states", nargs="+", default=None)
     p_ww.add_argument("--timeout-seconds", type=int, default=30)
     p_ww.add_argument("--actor", default="contributor")
-    p_wf = sub.add_parser("work-feedback", help="Submit review findings for bounded remediation")
+    p_wf = sub.add_parser(
+        "work-feedback", help="Submit review findings for bounded remediation"
+    )
     p_wf.add_argument("work_item_id")
     p_wf.add_argument("--findings", required=True, help="JSON array of findings")
     p_wf.add_argument("--actor", default="contributor")

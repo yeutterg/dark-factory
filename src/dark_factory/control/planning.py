@@ -433,6 +433,11 @@ class PlanningMixin(ControllerCore):
             "route_overrides": route_overrides,
             "effective_routes": eff_routes,
             "execution_mode": execution_mode,
+            "remediation": {
+                "enabled": self.cfg.remediation["enabled"],
+                "max_passes": self.cfg.remediation["max_passes"],
+                "required_reviewers": self.cfg.remediation["required_reviewers"],
+            },
             "commands": bindings,
             "allowed_paths": source["allowed_paths"],
             "protected_paths": source.get("protected_paths", []),
@@ -479,6 +484,12 @@ class PlanningMixin(ControllerCore):
         if route_overrides is not None:
             clean = validate_route_overrides(self.cfg, route_overrides)
             snapshot = json.loads(row["snapshot_json"])
+            for completed_role in ("planner", "critic"):
+                current = snapshot["effective_routes"][completed_role]
+                if clean.get(completed_role, current) != current:
+                    raise ControllerError(
+                        f"{completed_role} route cannot change after that stage has run"
+                    )
             eff = effective_routes(self.cfg, clean)
             snapshot["route_overrides"] = clean
             snapshot["effective_routes"] = eff
@@ -490,7 +501,12 @@ class PlanningMixin(ControllerCore):
             packet["effective_routes"] = eff
             self.store.execute(
                 "UPDATE work_items SET snapshot_json=?,plan_json=?,packet_json=? WHERE id=?",
-                (json.dumps(snapshot), json.dumps(plan), json.dumps(packet), work_item_id),
+                (
+                    json.dumps(snapshot),
+                    json.dumps(plan),
+                    json.dumps(packet),
+                    work_item_id,
+                ),
             )
             row = self.store.one("SELECT * FROM work_items WHERE id=?", (work_item_id,))
         self._approve(row, actor)

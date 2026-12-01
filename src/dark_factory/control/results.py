@@ -289,9 +289,7 @@ class ResultsMixin(ControllerCore):
         if job["kind"] == "remediate":
             pass_id = json.loads(job["spec_json"]).get("remediation_pass_id")
             if pass_id:
-                new_sha = (
-                    result.get("candidate", {}).get("commit") if ok else None
-                )
+                new_sha = result.get("candidate", {}).get("commit") if ok else None
                 self.store.execute(
                     "UPDATE remediation_passes SET status=?,new_sha=?,attempt_id=?,dispositions_json=?,completed_at=? WHERE id=?",
                     (
@@ -335,6 +333,23 @@ class ResultsMixin(ControllerCore):
                 (json.dumps(parsed), json.dumps(packet), root["id"]),
             )
         elif ok and job["kind"] == "review":
+            remediation_pass_id = json.loads(job["spec_json"]).get(
+                "remediation_pass_id"
+            )
+            if remediation_pass_id:
+                for prior in self.jobs(root["id"]):
+                    prior_pass = json.loads(prior["spec_json"]).get(
+                        "remediation_pass_id"
+                    )
+                    if (
+                        prior["kind"] in {"check", "review"}
+                        and prior["status"] == "succeeded"
+                        and prior_pass != remediation_pass_id
+                    ):
+                        self.store.execute(
+                            "UPDATE jobs SET status='superseded_by_remediation' WHERE id=?",
+                            (prior["id"],),
+                        )
             for optional in self.jobs(root["id"]):
                 if optional["status"] == "standby":
                     self.store.execute(
@@ -347,6 +362,46 @@ class ResultsMixin(ControllerCore):
             )
             self._packet(root["id"])
         elif not ok:
+            remediation_pass_id = json.loads(job["spec_json"]).get(
+                "remediation_pass_id"
+            )
+            if remediation_pass_id:
+                remediation_pass = self.store.one(
+                    "SELECT * FROM remediation_passes WHERE id=?",
+                    (remediation_pass_id,),
+                )
+                self.store.execute(
+                    "UPDATE work_items SET candidate_commits=?,status='awaiting_review',presentation_stage='Review' WHERE id=?",
+                    (remediation_pass["prior_candidate_json"], root["id"]),
+                )
+                for prior_job_id, prior_status in json.loads(
+                    remediation_pass["prior_jobs_json"]
+                ).items():
+                    self.store.execute(
+                        "UPDATE jobs SET status=? WHERE id=?",
+                        (prior_status, prior_job_id),
+                    )
+                for pass_job in self.jobs(root["id"]):
+                    if (
+                        json.loads(pass_job["spec_json"]).get("remediation_pass_id")
+                        == remediation_pass_id
+                        and pass_job["id"] != job["id"]
+                        and pass_job["status"] in {"blocked", "ready"}
+                    ):
+                        self.store.execute(
+                            "UPDATE jobs SET status='not_needed' WHERE id=?",
+                            (pass_job["id"],),
+                        )
+                self.store.execute(
+                    "UPDATE remediation_passes SET status='failed',failure=?,completed_at=? WHERE id=?",
+                    (
+                        (error or output or status)[:1000],
+                        now_iso(),
+                        remediation_pass_id,
+                    ),
+                )
+                self._packet(root["id"])
+                return
             correctness_failure = (
                 archive_digest
                 and not timed_out
@@ -567,6 +622,7 @@ class ResultsMixin(ControllerCore):
                 and j["status"] in {"standby", "not_needed"}
                 or json.loads(j["spec_json"]).get("remediation_pass_id")
                 and j["status"] == "not_needed"
+                or j["status"] == "superseded_by_remediation"
                 or repair_active
                 and j["kind"] in {"check", "review"}
                 and j["status"] == "superseded_by_repair"

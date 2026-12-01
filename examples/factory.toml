@@ -70,3 +70,4 @@ timeout_seconds = 30
 
 [prompts]
 # omit roles to use packaged defaults
+# remediator = "prompts/remediator.md"

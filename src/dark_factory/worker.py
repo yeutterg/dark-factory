@@ -23,6 +23,7 @@ from dark_factory.adapters.harness.registry import (
     credential_for,
 )
 from dark_factory.execution.policy import recipe_for
+from dark_factory.execution.roles import is_write_role
 from dark_factory.models import ACTIVE_ATTEMPT
 from dark_factory.redaction import redact
 from dark_factory.runner import CommandRunner, RunnerTimeout
@@ -390,7 +391,7 @@ class Worker:
                     runtime,
                     network=bool(role),
                     writable=snapshot["source"]["allowed_paths"]
-                    if role in {"coder", "remediator"}
+                    if is_write_role(role)
                     else (["."] if not role else []),
                     protected=snapshot["source"].get("protected_paths", []),
                     readable_files=readable_files,
@@ -453,6 +454,10 @@ class Worker:
                     "writable": snapshot["source"]["allowed_paths"],
                     "protected": snapshot["source"].get("protected_paths", []),
                 }
+                if job["kind"] == "remediate":
+                    extra["remediation_findings"] = (
+                        claimed["inputs"].get("remediation", {}).get("findings", [])
+                    )
                 for event in harness.start(prompt, prepared.workspace, extra):
                     if remaining() <= 0:
                         # The attempt's own deadline, not an operator cancel.
@@ -635,16 +640,49 @@ class Worker:
                 elif job["kind"] == "remediate":
                     try:
                         report = json.loads(output)
-                    except ValueError:
-                        report = {}
-                    dispositions = (
-                        report.get("dispositions", [])
-                        if isinstance(report, dict)
-                        and isinstance(report.get("dispositions"), list)
-                        else []
-                    )
+                    except ValueError as exc:
+                        raise ValueError(
+                            "remediator output must be a JSON object"
+                        ) from exc
+                    if not isinstance(report, dict) or not isinstance(
+                        report.get("dispositions"), list
+                    ):
+                        raise ValueError("remediator dispositions are required")
+                    dispositions = report["dispositions"]
+                    expected = {
+                        str(f["thread_id"])
+                        for f in claimed["inputs"]
+                        .get("remediation", {})
+                        .get("findings", [])
+                    }
+                    seen = set()
+                    for disposition in dispositions:
+                        if not isinstance(disposition, dict):
+                            raise ValueError("remediator disposition must be an object")
+                        thread_id = str(disposition.get("thread_id") or "")
+                        outcome = disposition.get("disposition")
+                        reason = disposition.get("reason")
+                        if (
+                            thread_id not in expected
+                            or thread_id in seen
+                            or outcome not in {"applied", "declined", "needs_human"}
+                            or not isinstance(reason, str)
+                            or not reason.strip()
+                        ):
+                            raise ValueError(
+                                "invalid or incomplete remediator disposition"
+                            )
+                        seen.add(thread_id)
+                    if seen != expected:
+                        raise ValueError(
+                            "every remediation finding needs a disposition"
+                        )
                     result["dispositions"] = dispositions
-                    if not git(prepared.workspace, "status", "--porcelain").strip():
+                    if (
+                        git(prepared.workspace, "rev-parse", "HEAD")
+                        == candidate["commit"]
+                        and not git(prepared.workspace, "status", "--porcelain").strip()
+                    ):
                         result["no_changes"] = True
                         result["candidate"] = {
                             **candidate,

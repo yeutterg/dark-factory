@@ -9,6 +9,7 @@ from dark_factory.adapters.env.base import PreparedEnv
 from dark_factory.adapters.env.native import NativeEnvironment
 from dark_factory.adapters.env.registry import environment_for
 from dark_factory.adapters.harness.registry import adapter_for
+from dark_factory.execution.roles import is_write_role
 
 
 def release_attempt_environment(store, attempt) -> None:
@@ -42,7 +43,7 @@ def release_attempt_environment(store, attempt) -> None:
         runtime,
         network=bool(role),
         writable=snapshot["source"]["allowed_paths"]
-        if role == "coder"
+        if is_write_role(role)
         else (["."] if not role else []),
         protected=snapshot["source"].get("protected_paths", []),
         immutable_runtime_files=immutable,

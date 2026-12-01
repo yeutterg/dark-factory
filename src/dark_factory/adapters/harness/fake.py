@@ -89,6 +89,33 @@ class FakeHarness:
                         ],
                     }
                 )
+            elif role == "remediator":
+                findings = (extra or {}).get("remediation_findings", [])
+                decline = any(
+                    "false positive" in str(finding.get("body") or "").lower()
+                    for finding in findings
+                )
+                if not decline:
+                    (Path(workspace) / "message.py").write_text(
+                        'def message():\n    """Return the fixture state."""\n    return "ready"\n'
+                    )
+                body = json.dumps(
+                    {
+                        "summary": "Evaluated the requested fixture remediation",
+                        "dispositions": [
+                            {
+                                "thread_id": finding["thread_id"],
+                                "disposition": "declined" if decline else "applied",
+                                "reason": (
+                                    "The fixture marks this finding as a false positive."
+                                    if decline
+                                    else "Updated the candidate implementation."
+                                ),
+                            }
+                            for finding in findings
+                        ],
+                    }
+                )
             else:
                 (Path(workspace) / "message.py").write_text(
                     'def message():\n    return "ready"\n'

@@ -98,7 +98,9 @@ def test_route_catalog_and_overrides_are_validated_and_pinned(tmp_path):
         )["work_item_id"]
 
         with pytest.raises(ControllerError, match="unknown or unapproved route"):
-            ctrl.work_plan(wid, actor, a_plan(), route_overrides={"coder": "rogue-model"})
+            ctrl.work_plan(
+                wid, actor, a_plan(), route_overrides={"coder": "rogue-model"}
+            )
 
         planned = ctrl.work_plan(
             wid,
@@ -152,7 +154,12 @@ def test_require_distinct_reviewer_model_rejects_same_model_override(tmp_path):
         }
         actor = "contributor:agy-main"
         wid = ctrl.work_start(
-            cfg.repositories[0], 13, actor, "Distinct model", "", execution_mode="factory"
+            cfg.repositories[0],
+            13,
+            actor,
+            "Distinct model",
+            "",
+            execution_mode="factory",
         )["work_item_id"]
         with pytest.raises(ControllerError, match="distinct model"):
             ctrl.work_plan(
@@ -228,7 +235,12 @@ def test_bounded_remediation_and_feedback_loop(tmp_path):
     try:
         actor = "contributor:agy-main"
         wid = ctrl.work_start(
-            cfg.repositories[0], 14, actor, "Remediation loop", "", execution_mode="factory"
+            cfg.repositories[0],
+            14,
+            actor,
+            "Remediation loop",
+            "",
+            execution_mode="factory",
         )["work_item_id"]
         ctrl.work_plan(wid, actor, a_plan())
         worker = Worker(cfg, store, ctrl, "w")
@@ -242,7 +254,14 @@ def test_bounded_remediation_and_feedback_loop(tmp_path):
         status = ctrl.work_feedback(
             wid,
             actor,
-            [{"thread_id": "t-1", "path": "message.py", "line": 1, "body": "Add docstring"}],
+            [
+                {
+                    "thread_id": "t-1",
+                    "path": "message.py",
+                    "line": 1,
+                    "body": "Add docstring",
+                }
+            ],
         )
         assert status["status"] == "running"
         worker.run_loop()
@@ -345,8 +364,18 @@ def test_mcp_exposes_handoff_tools_and_blocks_operator_actions(tmp_path, monkeyp
                 return COMMANDS[name].handler(ctrl, payload, actor)
 
         requests = [
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "work_routes", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "approve", "arguments": {"work_item_id": "wi_1"}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "work_routes", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "approve", "arguments": {"work_item_id": "wi_1"}},
+            },
         ]
         monkeypatch.setattr(
             sys, "stdin", io.StringIO("\n".join(json.dumps(r) for r in requests) + "\n")
@@ -369,7 +398,9 @@ def test_remediation_config_validation(tmp_path):
     with pytest.raises(ConfigError, match="max_passes"):
         parse_toml_bytes(bad_passes.encode(), cfg.source_path)
 
-    bad_route = raw_text + '\n[remediation]\nenabled = true\ndefault_route = "missing"\n'
+    bad_route = (
+        raw_text + '\n[remediation]\nenabled = true\ndefault_route = "missing"\n'
+    )
     with pytest.raises(ConfigError, match="default_route"):
         parse_toml_bytes(bad_route.encode(), cfg.source_path)
 
@@ -385,7 +416,12 @@ def test_remediation_noop_preserves_candidate_and_accepts(tmp_path):
     try:
         actor = "contributor:agy-main"
         wid = ctrl.work_start(
-            cfg.repositories[0], 15, actor, "No-op remediation", "", execution_mode="factory"
+            cfg.repositories[0],
+            15,
+            actor,
+            "No-op remediation",
+            "",
+            execution_mode="factory",
         )["work_item_id"]
         ctrl.work_plan(wid, actor, a_plan())
         worker = Worker(cfg, store, ctrl, "w")
@@ -406,7 +442,9 @@ def test_remediation_noop_preserves_candidate_and_accepts(tmp_path):
         rem_attempt = store.one(
             "SELECT a.id FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.kind='remediate'"
         )
-        assert (cfg.state_dir / "archives" / rem_attempt["id"] / "result.json").is_file()
+        assert (
+            cfg.state_dir / "archives" / rem_attempt["id"] / "result.json"
+        ).is_file()
 
         # Accept succeeds cleanly because candidate SHA and review evidence stayed intact.
         ctrl.record_manual_gate(
@@ -424,7 +462,12 @@ def test_remediation_policy_pinned_at_approval_and_work_plan_is_atomic(tmp_path)
     try:
         actor = "contributor:agy-main"
         wid = ctrl.work_start(
-            cfg.repositories[0], 16, actor, "Atomic work_plan", "", execution_mode="factory"
+            cfg.repositories[0],
+            16,
+            actor,
+            "Atomic work_plan",
+            "",
+            execution_mode="factory",
         )["work_item_id"]
         ctrl.work_plan(wid, actor, a_plan())
         Worker(cfg, store, ctrl, "w").run_loop(2)

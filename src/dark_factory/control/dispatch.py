@@ -204,7 +204,7 @@ class DispatchMixin(ControllerCore):
                 route = None
                 if role:
                     route = selected_route(
-                        self.cfg, role, snapshot.get("route_overrides")
+                        self.cfg, role, snapshot.get("effective_routes")
                     )
                     if route is None:
                         continue

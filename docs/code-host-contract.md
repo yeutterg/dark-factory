@@ -11,9 +11,9 @@ GitHub's API; a test enforces it.
 
 | Operation | Input | Evidence | Rules |
 |---|---|---|---|
-| `inspect_pr` | `repo`, `number` | `head_sha`, `url`, `checks`, `statuses`, `reviews`, `review_comments` | Read only. |
+| `inspect_pr` | `repo`, `number` | `head_sha`, `url`, `checks`, `statuses`, `reviews`, paginated `review_threads` with resolution state and replies | Read only; fails rather than return incomplete thread or reply data. |
 | `list_open_prs` | `repo` | `prs[]`: `number`, `head_sha`, `head_ref`, `title`, `url`, `body` | Fails rather than return a partial page. |
-| `push_branch` | `repo`, `branch`, `head_sha`, `source_path` | `observed`, `branch`, `head_sha` | Branch must be new and under `dark-factory/`. Never overwrites; same commit already there counts as done; another commit is refused. Read back before reporting. |
+| `push_branch` | `repo`, `branch`, `head_sha`, `source_path`, optional `parent_sha` | `observed`, `branch`, `head_sha` | Branch must be under `dark-factory/`. A new branch is created; an existing candidate branch may advance only when its current SHA exactly matches `parent_sha`. Never force-pushes. Read back before reporting. |
 | `reconcile_push_branch` | as above | `observed`, or `safe_to_retry` | Read only. |
 | `create_pr` | `repo`, `head`, `base`, `head_sha`, `title`, `body` | `observed`, `url`, `number`, `head_sha`, `draft` | Always a draft. Refuses if the head moved from `head_sha`. Idempotent by request marker. |
 | `reconcile_create_pr` | as above | `observed` (+ details) or `safe_to_retry` | Read only. |

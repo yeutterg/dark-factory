@@ -118,6 +118,45 @@ def collect_unresolved_findings(evidence, sha, required_reviewers=None):
             name.removeprefix("review:").lower() for name in required_reviewers
         }
     findings = []
+    threads = evidence.get("review_threads", []) or []
+    if threads:
+        for thread in threads:
+            if not isinstance(thread, dict) or thread.get("resolved"):
+                continue
+            comments = thread.get("comments") or []
+            if not comments:
+                continue
+            first = comments[0]
+            replies = comments[1:]
+            author = str((first.get("author") or {}).get("login") or "")
+            if allowed_authors is not None and author.lower() not in allowed_authors:
+                continue
+            body = str(first.get("body") or "").strip()
+            if not body:
+                continue
+            findings.append(
+                {
+                    "thread_id": str(thread.get("thread_id") or ""),
+                    "author": author,
+                    "commit_id": ((first.get("commit") or {}).get("oid") or sha),
+                    "path": str(thread.get("path") or ""),
+                    "line": thread.get("line"),
+                    "body": body[:8000],
+                    "url": str(first.get("url") or ""),
+                    "context": [
+                        {
+                            "author": str(
+                                (reply.get("author") or {}).get("login") or ""
+                            ),
+                            "body": str(reply.get("body") or "")[:8000],
+                            "created_at": reply.get("createdAt"),
+                        }
+                        for reply in replies
+                    ],
+                    "resolved": False,
+                }
+            )
+        return findings
     for index, comment in enumerate(evidence.get("review_comments", []) or []):
         if not isinstance(comment, dict):
             continue
@@ -168,6 +207,7 @@ class ReviewMixin(ControllerCore):
                 "new_sha": row["new_sha"],
                 "attempt_id": row["attempt_id"],
                 "status": row["status"],
+                "failure": row["failure"],
                 "findings": json.loads(row["findings_json"] or "[]"),
                 "dispositions": json.loads(row["dispositions_json"] or "[]"),
                 "created_at": row["created_at"],
@@ -198,6 +238,27 @@ class ReviewMixin(ControllerCore):
         results = assess_external(names, evidence, sha)
         required_reviewers = self.cfg.remediation.get("required_reviewers") or None
         unresolved = collect_unresolved_findings(evidence, sha, required_reviewers)
+        observed_reviewers = {
+            str(review.get("author") or "").lower()
+            for review in (evidence or {}).get("reviews", [])
+        }
+        for thread in (evidence or {}).get("review_threads", []):
+            observed_reviewers.update(
+                str((comment.get("author") or {}).get("login") or "").lower()
+                for comment in thread.get("comments", [])
+            )
+        outstanding_reviewers = [
+            name
+            for name in (required_reviewers or [])
+            if name.removeprefix("review:").lower() not in observed_reviewers
+        ]
+        phase = "settled"
+        if self.cfg.remediation.get("enabled") and outstanding_reviewers:
+            phase = "pending"
+            if sha and self.store.get_op(f"remediation:timeout:{wid}:{sha}", ""):
+                phase = "timed_out"
+            elif sha and self.store.get_op(f"remediation:cap:{wid}:{sha}", ""):
+                phase = "capped"
         return {
             "required": results,
             "remaining": [r["name"] for r in results if not r["passed"]],
@@ -212,6 +273,8 @@ class ReviewMixin(ControllerCore):
             "reviews": evidence.get("reviews", []) if evidence else [],
             "comments": evidence.get("review_comments", []) if evidence else [],
             "unresolved_findings": unresolved,
+            "review_phase": phase,
+            "outstanding_reviewers": outstanding_reviewers,
         }
 
     def _packet(self, wid, error=None):
@@ -290,6 +353,8 @@ class ReviewMixin(ControllerCore):
                     if name not in completed_gates
                 ],
                 "remaining_outside_reviews": external["remaining"],
+                "remediation_review_phase": external["review_phase"],
+                "outstanding_remediation_reviewers": external["outstanding_reviewers"],
             },
             "What changed": row["title"],
             "What to review": "Exact candidate diff, canonical checks and fresh independent review in the archives.",
@@ -472,7 +537,11 @@ class ReviewMixin(ControllerCore):
                 for j in eligible:
                     spec = json.loads(j["spec_json"])
                     route = (
-                        selected_route(self.cfg, spec["role"])
+                        selected_route(
+                            self.cfg,
+                            spec["role"],
+                            snapshot.get("effective_routes"),
+                        )
                         if spec.get("role")
                         else None
                     )
@@ -631,16 +700,20 @@ class ReviewMixin(ControllerCore):
                 + ", ".join(task["title"] for task in unfinished_tasks[:5])
             )
         self._require_human(actor, row)
+        external = self._external(work_item_id, row)
+        acceptance_context = {
+            "work_item_id": work_item_id,
+            "candidate": candidate["commit"],
+            "review_phase": external["review_phase"],
+            "outstanding_reviewers": external["outstanding_reviewers"],
+            "open_findings": external["unresolved_findings"],
+        }
         self.store.execute(
             "UPDATE work_items SET status='accepted',presentation_stage='Done',accepted_at=? WHERE id=?",
             (now_iso(), work_item_id),
         )
+        self.store.audit(actor, "accept", acceptance_context)
         self._packet(work_item_id)
-        self.store.audit(
-            actor,
-            "accept",
-            {"work_item_id": work_item_id, "candidate": candidate["commit"]},
-        )
 
     def review_packet(self, wid):
         row = self.store.one("SELECT packet_json FROM work_items WHERE id=?", (wid,))
