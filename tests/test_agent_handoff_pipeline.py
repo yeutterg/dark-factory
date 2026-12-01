@@ -372,3 +372,81 @@ def test_remediation_config_validation(tmp_path):
     bad_route = raw_text + '\n[remediation]\nenabled = true\ndefault_route = "missing"\n'
     with pytest.raises(ConfigError, match="default_route"):
         parse_toml_bytes(bad_route.encode(), cfg.source_path)
+
+
+def test_remediation_noop_preserves_candidate_and_accepts(tmp_path):
+    cfg, store, ctrl = build(tmp_path)
+    _add_alt_routes(cfg)
+    cfg.raw["remediation"] = {
+        "enabled": True,
+        "max_passes": 2,
+        "default_route": "alt-remediator",
+    }
+    try:
+        actor = "contributor:agy-main"
+        wid = ctrl.work_start(
+            cfg.repositories[0], 15, actor, "No-op remediation", "", execution_mode="factory"
+        )["work_item_id"]
+        ctrl.work_plan(wid, actor, a_plan())
+        worker = Worker(cfg, store, ctrl, "w")
+        worker.run_loop(2)
+        ctrl.approve(wid, "human-tester")
+        worker.run_loop()
+
+        sha_before = ctrl.work_status(wid, actor)["candidate"]
+        ctrl.work_feedback(wid, actor, ["False positive nit"])
+        worker.run_loop()
+
+        # FakeHarness wrote identical message.py -> workspace is clean -> no empty commit.
+        sha_after = ctrl.work_status(wid, actor)["candidate"]
+        assert sha_after == sha_before
+        assert ctrl.work_status(wid, actor)["status"] == "awaiting_review"
+
+        # Remediator received a non-empty prompt.
+        rem_attempt = store.one(
+            "SELECT a.id FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.kind='remediate'"
+        )
+        assert (cfg.state_dir / "archives" / rem_attempt["id"] / "result.json").is_file()
+
+        # Accept succeeds cleanly because candidate SHA and review evidence stayed intact.
+        ctrl.record_manual_gate(
+            wid, "Inspect candidate diff", sha_after, "human-tester", "ok"
+        )
+        ctrl.accept(wid, "human-tester")
+        assert ctrl.work_status(wid, actor)["status"] == "accepted"
+    finally:
+        store.close()
+
+
+def test_remediation_policy_pinned_at_approval_and_work_plan_is_atomic(tmp_path):
+    cfg, store, ctrl = build(tmp_path)
+    _add_alt_routes(cfg)
+    try:
+        actor = "contributor:agy-main"
+        wid = ctrl.work_start(
+            cfg.repositories[0], 16, actor, "Atomic work_plan", "", execution_mode="factory"
+        )["work_item_id"]
+        ctrl.work_plan(wid, actor, a_plan())
+        Worker(cfg, store, ctrl, "w").run_loop(2)
+        ctrl.approve(wid, "human-tester")
+
+        # Calling work_plan after approval fails and rolls back external_work updates.
+        with pytest.raises(ControllerError, match="not eligible"):
+            ctrl.work_plan(
+                wid,
+                actor,
+                a_plan(),
+                execution_mode="external",
+                route_overrides={"coder": "alt-coder"},
+            )
+        ext = store.one("SELECT * FROM external_work WHERE root_id=?", (wid,))
+        assert ext["execution_mode"] == "factory"
+        assert json.loads(ext["requested_routes_json"]) == {}
+
+        # Mutating remediation config post-approval invalidates _approval_current.
+        root = store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        assert ctrl._approval_current(root) is True
+        cfg.raw["remediation"] = {"enabled": True, "max_passes": 5}
+        assert ctrl._approval_current(root) is False
+    finally:
+        store.close()

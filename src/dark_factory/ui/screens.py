@@ -1220,6 +1220,23 @@ class IssueScreen(FactoryScreen):
             if proposal.get(key):
                 out.append_text(_bullet_list(title, proposal[key]))
                 out.append("\n")
+        plan_meta = item.get("plan") or {}
+        eff_routes = plan_meta.get("effective_routes") or (
+            item.get("packet") or {}
+        ).get("effective_routes")
+        if eff_routes:
+            overrides = plan_meta.get("route_overrides") or {}
+            lines = [
+                f"{role}: {rid}" + (" (override)" if role in overrides else "")
+                for role, rid in eff_routes.items()
+            ]
+            mode = plan_meta.get("execution_mode") or (
+                item.get("packet") or {}
+            ).get("execution_mode")
+            if mode:
+                lines.insert(0, f"execution mode: {mode}")
+            out.append_text(_bullet_list("stage routes", lines))
+            out.append("\n")
         return out
 
     def _critique(self, item: dict[str, Any]) -> RenderableType:
@@ -1307,6 +1324,20 @@ class IssueScreen(FactoryScreen):
             out.append_text(_bullet_list("left for you (m records one)", remaining))
             out.append("\n")
         out.append_text(_outside_reviews(item))
+        rem_history = item.get("packet", {}).get("remediation_history") or []
+        if rem_history:
+            out.append_text(
+                _bullet_list(
+                    "remediation passes",
+                    [
+                        f"pass {p['pass_number']} ({p['status']}): "
+                        f"{str(p.get('candidate_sha') or '')[:8]} -> {str(p.get('new_sha') or '')[:8]} "
+                        f"({len(p.get('findings') or [])} findings)"
+                        for p in rem_history
+                    ],
+                )
+            )
+            out.append("\n")
         tests = item.get("packet", {}).get("What to test") or []
         if tests:
             out.append_text(

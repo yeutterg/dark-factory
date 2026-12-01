@@ -123,7 +123,30 @@ class ResultsMixin(ControllerCore):
             ok = False
             error = "attempt spending exceeded reserved limit"
             settled_by_policy = True
-        if ok and job["kind"] in {"implement", "remediate"}:
+        if ok and job["kind"] == "implement":
+            candidate = result.get("candidate", {})
+            if not candidate.get("commit") or candidate.get("scope_violations"):
+                ok = False
+                error = "candidate missing or changed protected/out-of-scope paths"
+                settled_by_policy = True
+            else:
+                self.store.execute(
+                    "UPDATE work_items SET candidate_commits=? WHERE id=?",
+                    (
+                        json.dumps(
+                            {
+                                root["repo"]: {
+                                    "commit": candidate["commit"],
+                                    "base": candidate["base"],
+                                    "archive": archive_path,
+                                    "diff_sha256": candidate["diff_sha256"],
+                                }
+                            }
+                        ),
+                        root["id"],
+                    ),
+                )
+        elif ok and job["kind"] == "remediate" and not result.get("no_changes"):
             candidate = result.get("candidate", {})
             if not candidate.get("commit") or candidate.get("scope_violations"):
                 ok = False
@@ -280,6 +303,22 @@ class ResultsMixin(ControllerCore):
                         pass_id,
                     ),
                 )
+            if ok and result.get("no_changes"):
+                for follow in self.jobs(root["id"]):
+                    if (
+                        follow["status"] in {"blocked", "ready"}
+                        and json.loads(follow["spec_json"]).get("remediation_pass_id")
+                        == pass_id
+                    ):
+                        self.store.execute(
+                            "UPDATE jobs SET status='not_needed' WHERE id=?",
+                            (follow["id"],),
+                        )
+                self.store.execute(
+                    "UPDATE work_items SET status='awaiting_review',presentation_stage='Review' WHERE id=?",
+                    (root["id"],),
+                )
+                self._packet(root["id"])
         if ok and job["kind"] == "plan":
             packet = json.loads(root["plan_json"])
             packet["proposal"] = parsed
@@ -295,13 +334,7 @@ class ResultsMixin(ControllerCore):
                 "UPDATE work_items SET critique_json=?,packet_json=?,status='awaiting_approval',presentation_stage='Plan' WHERE id=?",
                 (json.dumps(parsed), json.dumps(packet), root["id"]),
             )
-        elif ok and (
-            job["kind"] == "review"
-            or (
-                job["kind"] == "check"
-                and json.loads(job["spec_json"]).get("remediation_check")
-            )
-        ):
+        elif ok and job["kind"] == "review":
             for optional in self.jobs(root["id"]):
                 if optional["status"] == "standby":
                     self.store.execute(
@@ -532,6 +565,8 @@ class ResultsMixin(ControllerCore):
             if not (
                 json.loads(j["spec_json"]).get("repair")
                 and j["status"] in {"standby", "not_needed"}
+                or json.loads(j["spec_json"]).get("remediation_pass_id")
+                and j["status"] == "not_needed"
                 or repair_active
                 and j["kind"] in {"check", "review"}
                 and j["status"] == "superseded_by_repair"

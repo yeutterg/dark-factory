@@ -132,6 +132,7 @@ class PolicyMixin(ControllerCore):
                 "task_supervisor": self.cfg.task_supervisor,
                 "definition": self._definition_snapshot(),
                 "improvement": self.cfg.improvement,
+                "remediation": self.cfg.remediation,
                 "budgets": self.cfg.raw.get("budgets", {}),
                 "geography": self.cfg.geography_policy,
                 "deployment": {
@@ -145,8 +146,13 @@ class PolicyMixin(ControllerCore):
 
     def _assets(self) -> dict:
         assets: dict[str, Any] = {}
-        for role in ("planner", "critic", "coder", "reviewer"):
-            body, sha = load_prompt(self.cfg, role, self.packaged_prompts)
+        for role in ("planner", "critic", "coder", "remediator", "reviewer"):
+            try:
+                body, sha = load_prompt(self.cfg, role, self.packaged_prompts)
+            except ConfigError:
+                if role != "remediator":
+                    raise
+                body, sha = load_prompt(self.cfg, "coder", self.packaged_prompts)
             assets[role] = {"body": body, "sha256": sha}
 
         snapshots = self.cfg.definition.get("skill_snapshots", {})

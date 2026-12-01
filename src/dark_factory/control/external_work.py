@@ -201,6 +201,7 @@ class ExternalWorkMixin(ControllerCore):
             )
         return self.work_status(wid, actor)
 
+    @atomic
     def work_plan(
         self, wid, actor, proposal=None, execution_mode=None, route_overrides=None
     ):
@@ -547,6 +548,7 @@ class ExternalWorkMixin(ControllerCore):
         version = root["plan_version"]
         rem_logical = f"remediate_{pass_number}"
         chk_logical = f"remediate_check_{pass_number}"
+        rev_logical = f"remediate_review_{pass_number}"
         pos_row = self.store.one(
             "SELECT COALESCE(MAX(position), 0) p FROM jobs WHERE work_item_id=?", (wid,)
         )
@@ -554,9 +556,17 @@ class ExternalWorkMixin(ControllerCore):
         rem_route = selected_route(
             self.cfg, "remediator", snapshot.get("route_overrides")
         )
+        rev_route = selected_route(
+            self.cfg, "reviewer", snapshot.get("route_overrides")
+        )
+        rev_budget = min(
+            50,
+            max(0, remaining_budget),
+            *([rev_route.max_cents] if rev_route and rev_route.max_cents else []),
+        )
         rem_budget = min(
             200,
-            remaining_budget,
+            max(1, remaining_budget - rev_budget) if remaining_budget > rev_budget else remaining_budget,
             *([rem_route.max_cents] if rem_route and rem_route.max_cents else []),
         )
         rem_spec = {
@@ -587,9 +597,24 @@ class ExternalWorkMixin(ControllerCore):
             "manual_gate": False,
             "check_names": list(snapshot["source"]["checks"]),
             "repair": False,
-            "remediation_check": True,
             "remediation_pass_id": pass_id,
             "logical_id": chk_logical,
+            "version": version,
+        }
+        rev_spec = {
+            "job_id": rev_logical,
+            "kind": "review",
+            "role": "reviewer",
+            "command_id": None,
+            "repo": root["repo"],
+            "depends_on": [chk_logical],
+            "budget_cents": rev_budget,
+            "timeout_seconds": 600,
+            "manual_gate": False,
+            "check_names": list(snapshot["source"]["checks"]),
+            "repair": False,
+            "remediation_pass_id": pass_id,
+            "logical_id": rev_logical,
             "version": version,
         }
         self.store.execute(
@@ -624,6 +649,23 @@ class ExternalWorkMixin(ControllerCore):
                 version,
                 chk_logical,
                 pos + 1,
+            ),
+        )
+        self.store.execute(
+            """INSERT INTO jobs(id,work_item_id,kind,status,spec_json,depends_on,
+            reserved_cents,plan_version,logical_id,position)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                f"{pos + 2}_{rev_logical}_{wid}_v{version}",
+                wid,
+                "review",
+                "blocked",
+                json.dumps(rev_spec),
+                json.dumps([chk_logical]),
+                rev_budget,
+                version,
+                rev_logical,
+                pos + 2,
             ),
         )
         self.store.execute(
@@ -687,11 +729,57 @@ class ExternalWorkMixin(ControllerCore):
                 ).total_seconds()
                 if age < cfg["poll_interval_seconds"]:
                     continue
+            wait_key = f"remediation:wait_start:{wid}:{candidate_sha}"
+            wait_started = self.store.get_op(wait_key, "")
+            if not wait_started:
+                wait_started = now_iso()
+                self.store.set_op(wait_key, wait_started, "controller")
+            elif cfg["wait_timeout_seconds"] > 0:
+                elapsed = (
+                    datetime.now(UTC) - datetime.fromisoformat(wait_started)
+                ).total_seconds()
+                if elapsed >= cfg["wait_timeout_seconds"]:
+                    timeout_marker = f"remediation:timeout:{wid}:{candidate_sha}"
+                    if not self.store.get_op(timeout_marker, ""):
+                        self.store.set_op(timeout_marker, "1", "controller")
+                        self.store.audit(
+                            "controller",
+                            "remediation.wait_timeout",
+                            {
+                                "root": wid,
+                                "candidate": candidate_sha,
+                                "wait_timeout_seconds": cfg["wait_timeout_seconds"],
+                            },
+                        )
+                    continue
             try:
                 external = self.read_pr_evidence(wid, pr_number, "controller")
             except ControllerError:
                 continue
-            unresolved = external.get("unresolved_findings", [])
+            disposed_ids = set()
+            for row in self.store.query(
+                "SELECT findings_json,dispositions_json FROM remediation_passes "
+                "WHERE root_id=? AND candidate_sha=? AND status='succeeded'",
+                (wid, candidate_sha),
+            ):
+                dispositions = json.loads(row["dispositions_json"] or "[]")
+                if dispositions:
+                    disposed_ids.update(
+                        str(d.get("thread_id"))
+                        for d in dispositions
+                        if isinstance(d, dict) and d.get("thread_id")
+                    )
+                else:
+                    disposed_ids.update(
+                        str(f.get("thread_id"))
+                        for f in json.loads(row["findings_json"] or "[]")
+                        if isinstance(f, dict) and f.get("thread_id")
+                    )
+            unresolved = [
+                f
+                for f in external.get("unresolved_findings", [])
+                if f.get("thread_id") not in disposed_ids
+            ]
             if not unresolved:
                 continue
             passes = self.store.query(

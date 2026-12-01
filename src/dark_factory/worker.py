@@ -644,18 +644,31 @@ class Worker:
                         else []
                     )
                     result["dispositions"] = dispositions
-                    result["candidate"] = capture(
-                        prepared.workspace,
-                        snapshot["base"],
-                        snapshot["source"]["allowed_paths"],
-                        snapshot["source"].get("protected_paths", []),
-                        snapshot["source"].get("diff_limits"),
-                    )
-                    if result["candidate"]["scope_violations"]:
-                        ok = False
-                        error = "protected or out-of-scope changes: " + str(
-                            result["candidate"]["scope_violations"]
+                    if not git(prepared.workspace, "status", "--porcelain").strip():
+                        result["no_changes"] = True
+                        result["candidate"] = {
+                            **candidate,
+                            "diff": git(
+                                prepared.workspace,
+                                "diff",
+                                "--binary",
+                                snapshot["base"],
+                                candidate["commit"],
+                            ),
+                        }
+                    else:
+                        result["candidate"] = capture(
+                            prepared.workspace,
+                            snapshot["base"],
+                            snapshot["source"]["allowed_paths"],
+                            snapshot["source"].get("protected_paths", []),
+                            snapshot["source"].get("diff_limits"),
                         )
+                        if result["candidate"]["scope_violations"]:
+                            ok = False
+                            error = "protected or out-of-scope changes: " + str(
+                                result["candidate"]["scope_violations"]
+                            )
             elif job["kind"] == "check":
                 ok = True
                 result["stages"] = []
