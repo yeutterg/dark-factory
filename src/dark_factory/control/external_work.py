@@ -32,6 +32,37 @@ RECOVERY_DIR = "external-recovery"
 
 
 class ExternalWorkMixin(ControllerCore):
+    def ui_open(
+        self,
+        mode="tui",
+        work_item_id=None,
+        backend=None,
+        actor="contributor",
+    ):
+        if work_item_id and not self.store.one(
+            "SELECT id FROM work_items WHERE id=?", (work_item_id,)
+        ):
+            raise ControllerError("work item not found")
+        from dark_factory.ui.launcher import open_ui
+
+        result = open_ui(
+            self.cfg,
+            mode=mode,
+            work_item_id=work_item_id,
+            backend=backend,
+        )
+        self.store.audit(
+            actor,
+            "ui.open",
+            {
+                "mode": mode,
+                "backend": result.get("backend"),
+                "work_item_id": work_item_id,
+                "opened": result.get("opened"),
+            },
+        )
+        return result
+
     def _external_row(self, wid):
         return self.store.one("SELECT * FROM external_work WHERE root_id=?", (wid,))
 

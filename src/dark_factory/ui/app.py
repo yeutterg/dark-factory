@@ -41,19 +41,27 @@ class DarkFactoryApp(App[None]):
         transport: OperatorTransport,
         actor: str = "operator",
         initial_snapshot: dict[str, Any] | None = None,
+        initial_work_item_id: str | None = None,
     ) -> None:
         super().__init__()
         self.transport = transport
         self.actor = actor
         self.snapshot_data: dict[str, Any] = initial_snapshot or {}
+        self.initial_work_item_id = initial_work_item_id
         self.connection_error: str | None = None
         self._refreshing = False
         self._refresh_pending = False
 
     async def on_mount(self) -> None:
-        if not self.snapshot_data:
+        if self.initial_work_item_id:
+            await self.refresh_snapshot(
+                show_error=False, detail_id=self.initial_work_item_id
+            )
+        elif not self.snapshot_data:
             await self.refresh_snapshot(show_error=False)
         self.push_screen(OverviewScreen())
+        if self.initial_work_item_id:
+            self.push_screen(IssueScreen(self.initial_work_item_id))
         self.set_interval(2.0, self.refresh_snapshot)
 
     def _render_mounted_screen(self, disconnected: bool) -> None:
@@ -555,9 +563,13 @@ class DarkFactoryApp(App[None]):
         self.push_screen(Confirm(prompt), run)
 
 
-def run_tui(transport: OperatorTransport, actor: str = "operator") -> None:
+def run_tui(
+    transport: OperatorTransport,
+    actor: str = "operator",
+    initial_work_item_id: str | None = None,
+) -> None:
     # Connect before switching the terminal into application mode. A mistyped
     # URL or stopped controller should fail as a normal CLI error, not leave a
     # blank TUI refreshing forever.
     snapshot = transport.snapshot()
-    DarkFactoryApp(transport, actor, snapshot).run()
+    DarkFactoryApp(transport, actor, snapshot, initial_work_item_id).run()

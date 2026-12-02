@@ -390,12 +390,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_review = sub.add_parser("review")
     p_review.add_argument("work_item_id")
     p_tui = sub.add_parser("tui", help="Open the controller operator console")
+    p_tui.add_argument("work_item_id", nargs="?", default=None)
     p_tui.add_argument("--actor", default="operator")
     p_tui.add_argument(
         "--embedded",
         action="store_true",
         help="Open controller state in this TUI process instead of using the service",
     )
+    p_ui_open = sub.add_parser("ui-open", help="Open the Dark Factory UI")
+    p_ui_open.add_argument("--mode", choices=["tui", "gui"], default="tui")
+    p_ui_open.add_argument("--work-item", dest="work_item_id")
+    p_ui_open.add_argument("--backend", choices=["rex", "herdr", "direct"])
+    p_ui_open.add_argument("--actor", default="operator")
     p_serve = sub.add_parser("serve")
     p_serve.add_argument("--host")
     p_serve.add_argument("--port", type=int)
@@ -672,19 +678,25 @@ def _dispatch(args: argparse.Namespace) -> int:
         from dark_factory.ui.app import run_tui
         from dark_factory.ui.transport import LocalTransport, RemoteTransport
 
+        initial_item = (
+            {"initial_work_item_id": args.work_item_id}
+            if args.work_item_id is not None
+            else {}
+        )
+
         if args.embedded:
             if args.api_url:
                 raise ConfigError("tui --embedded cannot be combined with --api-url")
             ctrl, store = build_controller(args.config)
             try:
-                run_tui(LocalTransport(ctrl), args.actor)
+                run_tui(LocalTransport(ctrl), args.actor, **initial_item)
                 return 0
             finally:
                 store.close()
         token = load_operator_token(args.config)
         endpoint = args.api_url or load_operator_endpoint(args.config)
         try:
-            run_tui(RemoteTransport(endpoint, token), args.actor)
+            run_tui(RemoteTransport(endpoint, token), args.actor, **initial_item)
             return 0
         except OSError as exc:
             raise ControllerError(

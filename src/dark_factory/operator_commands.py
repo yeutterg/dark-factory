@@ -464,6 +464,18 @@ COMMANDS: dict[str, OperatorCommand] = {
             render=_pretty,
         ),
         OperatorCommand(
+            "ui-open",
+            lambda c, p, a: c.ui_open(
+                p.get("mode", "tui"),
+                p.get("work_item_id"),
+                p.get("backend"),
+                a,
+            ),
+            ("mode", "work_item_id", "backend"),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
             "intervene",
             lambda c, p, a: c.intervene(
                 p["work_item_id"],
