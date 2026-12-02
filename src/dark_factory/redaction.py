@@ -18,9 +18,7 @@ SHAPES = re.compile(
     r"|AKIA[A-Z0-9]{16}|tgp_v1_[A-Za-z0-9_-]{20,})"
     r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
 )
-BEARER = re.compile(
-    r"(Authorization:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE
-)
+BEARER = re.compile(r"(Authorization:\s*Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 QUERY_SECRET = re.compile(
     r"([?&](?:api_key|access_token|token|key)=)[^&#\s'\"]+", re.IGNORECASE
 )
