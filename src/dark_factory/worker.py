@@ -497,7 +497,12 @@ class Worker:
                     self.store.audit(
                         self.worker_id,
                         "attempt.subprocess",
-                        {"attempt_id": attempt_id, **handle.to_dict()},
+                        {
+                            "attempt_id": attempt_id,
+                            "work_item_id": claimed["work_item"]["id"],
+                            "root": claimed["work_item"]["id"],
+                            **handle.to_dict(),
+                        },
                     )
 
                 extra = {
@@ -994,7 +999,12 @@ class Worker:
                         self.store.audit(
                             self.worker_id,
                             "attempt.subprocess",
-                            {"attempt_id": attempt_id, **handle.to_dict()},
+                            {
+                                "attempt_id": attempt_id,
+                                "work_item_id": claimed["work_item"]["id"],
+                                "root": claimed["work_item"]["id"],
+                                **handle.to_dict(),
+                            },
                         )
 
                     for argv in stage["steps"]:
@@ -1090,7 +1100,12 @@ class Worker:
                     self.store.audit(
                         self.worker_id,
                         "attempt.subprocess",
-                        {"attempt_id": attempt_id, **handle.to_dict()},
+                        {
+                            "attempt_id": attempt_id,
+                            "work_item_id": claimed["work_item"]["id"],
+                            "root": claimed["work_item"]["id"],
+                            **handle.to_dict(),
+                        },
                     )
 
                 for cid in snapshot["source"]["checks"] if ok else []:

@@ -815,6 +815,8 @@ def test_issue_screen_reads_outside_reviews_before_accepting():
             assert isinstance(app.screen, IssueScreen)
             await pilot.press("g", "p")
             assert opened == ["https://example.test/pull/42"]
+            await pilot.press("6")
+            await pilot.pause()
             review = app.screen.query_one("#issue-review").render()
             assert "Cursor Bugbot" in str(review)
             assert "cursor[bot]" in str(review)
