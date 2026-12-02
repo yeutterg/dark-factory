@@ -179,20 +179,22 @@ class DispatchMixin(ControllerCore):
             (wid,),
         )
 
-    def claim_job(self, worker_id, capabilities):
+    def claim_job(self, worker_id, capabilities, *, finishing_only=False):
         """Lease the next eligible job.
 
         A root whose approved or planning inputs changed is skipped rather than
         blocking every other root. Its reason is raised only when nothing else
         could be dispatched, after the scan's own state changes are committed.
         """
-        claim, blocked = self._claim(worker_id, capabilities)
+        claim, blocked = self._claim(
+            worker_id, capabilities, finishing_only=finishing_only
+        )
         if claim is None and blocked:
             raise ControllerError(blocked[0])
         return claim
 
     @atomic
-    def _claim(self, worker_id, capabilities):
+    def _claim(self, worker_id, capabilities, *, finishing_only=False):
         if (
             not isinstance(worker_id, str)
             or not worker_id
@@ -204,9 +206,50 @@ class DispatchMixin(ControllerCore):
             return None, blocked
         if self._worker_parallel_blocked(worker_id):
             return None, blocked
-        for root in self.store.query(
-            f"SELECT * FROM work_items WHERE status IN {sql_set(DISPATCHABLE_ROOT)} ORDER BY created_at,rowid"
+        roots = []
+        root_rowids = {}
+        for row in self.store.query(
+            f"SELECT rowid AS _dispatch_rowid, * FROM work_items WHERE status IN {sql_set(DISPATCHABLE_ROOT)}"
         ):
+            root = dict(row)
+            root_rowids[root["id"]] = root.pop("_dispatch_rowid")
+            roots.append(root)
+        kind_rank = {
+            "review": 0,
+            "check": 1,
+            "remediate": 2,
+            "critique": 3,
+            "implement": 4,
+            "plan": 5,
+        }
+
+        def progress_key(root):
+            jobs = self.jobs(root["id"])
+            succeeded = {
+                job["logical_id"] for job in jobs if job["status"] == "succeeded"
+            }
+            ready = [
+                job
+                for job in jobs
+                if job["status"] == "ready"
+                and set(json.loads(job["depends_on"])) <= succeeded
+            ]
+            rank = min((kind_rank.get(job["kind"], 99) for job in ready), default=99)
+            remaining = sum(
+                job["status"]
+                not in {
+                    "succeeded",
+                    "not_needed",
+                    "superseded",
+                    "superseded_by_repair",
+                    "superseded_by_remediation",
+                    "standby",
+                }
+                for job in jobs
+            )
+            return rank, remaining, root["created_at"], root_rowids[root["id"]]
+
+        for root in sorted(roots, key=progress_key):
             if self.store.one(
                 f"""SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id
                 WHERE j.work_item_id=? AND a.status IN {sql_set(ACTIVE_ATTEMPT)} LIMIT 1""",
@@ -239,6 +282,13 @@ class DispatchMixin(ControllerCore):
                 if job["status"] != "ready":
                     continue
                 if not set(json.loads(job["depends_on"])) <= succeeded:
+                    continue
+                if finishing_only and job["kind"] not in {
+                    "review",
+                    "check",
+                    "remediate",
+                    "critique",
+                }:
                     continue
                 if job["kind"] not in PLANNING_KINDS:
                     if not root["approved_digest"]:

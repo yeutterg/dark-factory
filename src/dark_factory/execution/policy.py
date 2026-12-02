@@ -5,6 +5,13 @@ from __future__ import annotations
 import re
 
 
+def effective_soft_load(settings: dict) -> float:
+    """Return the configured load-shedding threshold for a worker."""
+    if "soft_load" in settings:
+        return float(settings["soft_load"])
+    return round(float(settings.get("max_load", 0.8)) * 0.75, 4)
+
+
 def validate_deployment(raw, routes):
     from dark_factory.config import ConfigError
 
@@ -227,6 +234,7 @@ def validate_deployment(raw, routes):
                 "exclusive_labels",
                 "max_parallel",
                 "max_load",
+                "soft_load",
                 "min_free_gb",
                 "secrets",
                 "allow_network",
@@ -261,6 +269,17 @@ def validate_deployment(raw, routes):
             or not 0 < item.get("max_load", 0.8) <= 4
         ):
             raise ConfigError("worker max_load must be between 0 and 4")
+        soft_load = (
+            item["soft_load"] if "soft_load" in item else effective_soft_load(item)
+        )
+        if (
+            type(soft_load) not in {int, float}
+            or soft_load <= 0
+            or soft_load > item.get("max_load", 0.8)
+        ):
+            raise ConfigError(
+                "worker soft_load must be positive and no greater than max_load"
+            )
         if (
             type(item.get("min_free_gb", 2)) not in {int, float}
             or item.get("min_free_gb", 2) < 0
