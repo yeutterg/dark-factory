@@ -376,6 +376,15 @@ def _covered(path: str, protected: list[str]) -> bool:
     return any(clean == p or clean.startswith(p.rstrip("/") + "/") for p in protected)
 
 
+def _is_config_flag(tool: str, flag: str) -> bool:
+    """Whether *flag* names a repository configuration input for *tool*."""
+    # Both shells and Python use -c for inline programs.  Other tools (notably
+    # pytest) use the same spelling for a configuration file.
+    return flag in CONFIG_FLAGS and not (
+        flag == "-c" and (tool in SHELLS or tool.startswith("python"))
+    )
+
+
 def unprotected_steps(
     pipeline_stages: dict[str, Stage],
     protected: list[str],
@@ -417,9 +426,7 @@ def unprotected_steps(
                     if before in {"source", "."} and not token.startswith("/"):
                         need(token)
             for before, element in zip(argv, argv[1:], strict=False):
-                if before in INLINE_FLAGS and not (
-                    before in CONFIG_FLAGS and head not in SHELLS
-                ):
+                if before in INLINE_FLAGS and not _is_config_flag(head, before):
                     # Inline code or a module name, not a file. Shell code is
                     # scanned separately above.
                     continue
@@ -427,7 +434,7 @@ def unprotected_steps(
                     continue
                 clean = PurePosixPath(element).as_posix().removeprefix("./")
                 if (
-                    before in CONFIG_FLAGS
+                    _is_config_flag(head, before)
                     or clean in tracked_paths
                     or "/" in element
                     or element.endswith(SCRIPT_SUFFIXES)
@@ -437,7 +444,7 @@ def unprotected_steps(
                 flag, separator, target = element.partition("=")
                 if (
                     separator
-                    and flag in CONFIG_FLAGS
+                    and _is_config_flag(head, flag)
                     and target
                     and not target.startswith("/")
                     and "://" not in target

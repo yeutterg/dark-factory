@@ -38,6 +38,10 @@ def test_pipeline_protects_any_tracked_positional_path(token):
     assert unprotected_steps(_stages(["tool", "--eval", token]), [], {token}) == []
 
 
+def test_pipeline_does_not_treat_python_inline_code_as_a_config_path():
+    assert unprotected_steps(_stages(["python", "-c", "pass"]), [], {"pass"}) == []
+
+
 @pytest.mark.parametrize("command", ["source helpers && run", ". helpers && run"])
 def test_pipeline_protects_sourced_shell_targets(command):
     assert unprotected_steps(_stages(["bash", "-c", command]), [], {"helpers"}) == [
