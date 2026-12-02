@@ -21,6 +21,7 @@ from dark_factory.config import ConfigError, validate_raw
 from dark_factory.subprocess_backends import (
     AgentStatus,
     BackendHandle,
+    DirectBackend,
     HerdrBackend,
     RexBackend,
 )
@@ -428,5 +429,234 @@ def test_completion_review_config_validation(tmp_path):
         bad_tokens["completion_review"] = {"enabled": True, "max_output_tokens": 1024}
         with pytest.raises(ConfigError, match="<= 512"):
             validate_raw(bad_tokens, tmp_path / "factory.toml", "d")
+
+        # Plan brief cap > 12000 rejected.
+        bad_plan = json.loads(json.dumps(base))
+        bad_plan["completion_review"] = {"enabled": True, "max_plan_chars": 20000}
+        with pytest.raises(ConfigError, match="<= 12000"):
+            validate_raw(bad_plan, tmp_path / "factory.toml", "d")
+    finally:
+        store.close()
+
+
+def test_question_answering_from_spec_plan_and_robust_default():
+    seen_payloads: list[dict] = []
+
+    def make_sender(verdict_obj: dict):
+        def fake_send(url, body, key):
+            seen_payloads.append(json.loads(body["messages"][1]["content"]))
+            return {
+                "choices": [{"message": {"content": json.dumps(verdict_obj)}}],
+                "usage": {"prompt_tokens": 500, "completion_tokens": 40},
+            }
+
+        return fake_send
+
+    model_cfg = {
+        "enabled": True,
+        "model": "gpt-4o-mini",
+        "endpoint": "https://api.openai.com/v1/chat/completions",
+        "auth_env": "OPENAI_API_KEY",
+        "input_price": 0.15,
+        "output_price": 0.60,
+        "budget_cents": 10,
+        "max_continuations": 2,
+        "max_plan_chars": 120,
+        "max_diff_chars": 4000,
+        "max_output_chars": 1500,
+        "max_output_tokens": 256,
+        "min_confidence": 0.75,
+    }
+
+    # 1. Question answered from spec/plan (with max_plan_chars bounding).
+    v_spec = evaluate_completion(
+        config=model_cfg,
+        plan_brief="SPEC: message() must return literal 'ready'. " + ("x" * 300),
+        criteria=["message() returns ready"],
+        unfinished_tasks=[],
+        diff_stat="",
+        diff_text="",
+        output_tail="Question: Should message() return 'ok' or 'ready'?",
+        agent_status=AgentStatus(
+            state="blocked", kind="question", message="Return value?"
+        ),
+        continuations_used=0,
+        remaining_budget_cents=100,
+        send=make_sender(
+            {
+                "verdict": "continue",
+                "answer_basis": "spec_plan",
+                "missing": [],
+                "guidance": "Per the approved plan, message() must return 'ready'.",
+                "confidence": 0.96,
+            }
+        ),
+    )
+    assert v_spec.verdict == "continue"
+    assert v_spec.answer_basis == "spec_plan"
+    assert "ready" in v_spec.guidance
+    assert len(seen_payloads[-1]["plan_brief"]) == 120
+
+    # 2. Open implementation choice -> instruct most robust/strongest choice.
+    v_robust = evaluate_completion(
+        config=model_cfg,
+        plan_brief="SPEC: Validate input payload.",
+        criteria=["Reject invalid payloads"],
+        unfinished_tasks=[],
+        diff_stat="validator.py | 5 ++---",
+        diff_text="diff --git a/validator.py b/validator.py\n+def validate(x): pass\n",
+        output_tail="Question: Should I use strict schema validation or basic truthy check?",
+        agent_status=AgentStatus(
+            state="blocked", kind="question", message="Validation strategy?"
+        ),
+        continuations_used=0,
+        remaining_budget_cents=100,
+        send=make_sender(
+            {
+                "verdict": "continue",
+                "answer_basis": "robust_default",
+                "missing": [],
+                "guidance": "Use strict schema validation with explicit typed errors (most robust choice).",
+                "confidence": 0.91,
+            }
+        ),
+    )
+    assert v_robust.verdict == "continue"
+    assert v_robust.answer_basis == "robust_default"
+    assert "strict schema validation" in v_robust.guidance
+
+    # 3. Deterministic-only (0-token) question nudges once, then escalates if blocked again.
+    v_det_q1 = evaluate_completion(
+        config={"enabled": True, "max_continuations": 2},
+        plan_brief="SPEC: Implement ready message.",
+        criteria=["message() returns ready"],
+        unfinished_tasks=[],
+        diff_stat="",
+        diff_text="",
+        output_tail="Which approach should I use?",
+        agent_status=AgentStatus(state="blocked", kind="question", message="Approach?"),
+        continuations_used=0,
+        remaining_budget_cents=100,
+    )
+    assert v_det_q1.verdict == "continue"
+    assert v_det_q1.answer_basis == "robust_default"
+    assert v_det_q1.cost_cents == 0
+    assert "most robust, strongest" in v_det_q1.guidance
+
+    v_det_q2 = evaluate_completion(
+        config={"enabled": True, "max_continuations": 2},
+        plan_brief="SPEC: Implement ready message.",
+        criteria=["message() returns ready"],
+        unfinished_tasks=[],
+        diff_stat="",
+        diff_text="",
+        output_tail="Still unsure",
+        agent_status=AgentStatus(
+            state="blocked", kind="question", message="Still unsure?"
+        ),
+        continuations_used=1,
+        remaining_budget_cents=100,
+    )
+    assert v_det_q2.verdict == "escalate_human"
+    assert v_det_q2.cost_cents == 0
+
+
+def test_worker_answers_blocked_question_from_plan_and_completes(tmp_path, monkeypatch):
+    cfg, store, ctrl = build(tmp_path)
+    cfg.raw["completion_review"] = {
+        "enabled": True,
+        "max_continuations": 2,
+        "status_poll_seconds": 0,
+    }
+    cfg.raw.setdefault("execution", {})["subprocess"] = {"backend": "rex"}
+    seen_prompts: list[str] = []
+    coder_runs = {"n": 0}
+
+    class FakeQuestionRexBackend(DirectBackend):
+        name = "rex"
+
+        def get_status(self, target_id: str) -> AgentStatus:
+            if coder_runs["n"] == 1:
+                return AgentStatus(
+                    state="blocked",
+                    kind="question",
+                    message="Use strict validation or simple stub?",
+                    source="rex",
+                )
+            return AgentStatus(state="done", source="rex")
+
+        def capture_output(self, target_id: str, max_chars: int = 2000) -> str:
+            return "Question: Use strict validation or simple stub?"
+
+    class QuestionThenDoneHarness(FakeHarness):
+        def start(self, prompt, workspace, extra=None):
+            role = (extra or {}).get("role", "coder")
+            if role != "coder":
+                yield from super().start(prompt, workspace, extra)
+                return
+            seen_prompts.append(prompt)
+            coder_runs["n"] += 1
+            if coder_runs["n"] == 1:
+                if extra and extra.get("on_handle"):
+                    extra["on_handle"](
+                        BackendHandle(backend="rex", target_id="blk_question")
+                    )
+                while not self._cancelled:
+                    yield HarnessEvent("heartbeat", "")
+                    os.sched_yield()
+                return
+            yield from super().start(prompt, workspace, extra)
+
+    seen_plan_briefs: list[str] = []
+
+    def fake_review(self, **kwargs):
+        seen_plan_briefs.append(kwargs.get("plan_brief", ""))
+        if coder_runs["n"] == 1:
+            return CompletionVerdict(
+                verdict="continue",
+                answer_basis="robust_default",
+                guidance="Choose the most robust strict validation and return 'ready'.",
+                confidence=0.93,
+                source="model",
+                cost_cents=1,
+                reason="answered question with robust default",
+            )
+        return CompletionVerdict(
+            verdict="complete",
+            source="model",
+            cost_cents=1,
+            reason="done",
+        )
+
+    monkeypatch.setattr(
+        Worker, "_harness", lambda self, route=None: QuestionThenDoneHarness()
+    )
+    monkeypatch.setattr(
+        "dark_factory.worker.backend_for", lambda cfg: FakeQuestionRexBackend()
+    )
+    monkeypatch.setattr(Worker, "_evaluate_completion", fake_review)
+    try:
+        actor = "contributor:agy-main"
+        wid = ctrl.work_start(
+            cfg.repositories[0],
+            93,
+            actor,
+            "Answer question from plan",
+            "",
+            execution_mode="factory",
+        )["work_item_id"]
+        ctrl.work_plan(wid, actor, a_plan())
+        worker = Worker(cfg, store, ctrl, "w")
+        worker.run_loop(2)
+        ctrl.approve(wid, "human-tester")
+        worker.run_loop()
+
+        assert ctrl.work_status(wid, actor)["status"] == "awaiting_review"
+        assert coder_runs["n"] == 2
+        assert "Answer question from plan" in seen_plan_briefs[0]
+        assert (
+            "Choose the most robust strict validation and return 'ready'."
+            in seen_prompts[1]
+        )
     finally:
         store.close()

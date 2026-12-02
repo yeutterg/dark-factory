@@ -228,6 +228,7 @@ class FactoryConfig:
             "pricing_evidence": str(table.get("pricing_evidence") or ""),
             "budget_cents": int(table.get("budget_cents", 10)),
             "max_continuations": int(table.get("max_continuations", 2)),
+            "max_plan_chars": int(table.get("max_plan_chars", 3000)),
             "max_diff_chars": int(table.get("max_diff_chars", 6000)),
             "max_output_chars": int(table.get("max_output_chars", 2000)),
             "max_output_tokens": int(table.get("max_output_tokens", 256)),

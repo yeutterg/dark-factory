@@ -805,6 +805,19 @@ class Worker:
                         int(root_row["spending_ceiling_cents"])
                         - int(root_row["spent_cents"]),
                     )
+                    plan_proposal = json.loads(work_row["plan_json"]).get(
+                        "proposal", {}
+                    )
+                    plan_brief = json.dumps(
+                        {
+                            "title": work_row["title"],
+                            "goal": (work_row["body"] or "")[:1200],
+                            "summary": str(plan_proposal.get("summary") or "")[:1200],
+                            "approach": str(plan_proposal.get("approach") or "")[:1200],
+                            "acceptance": plan_proposal.get("acceptance", [])[:12],
+                        },
+                        separators=(",", ":"),
+                    )[: completion_cfg["max_plan_chars"]]
                     review_verdict = self._evaluate_completion(
                         config=completion_cfg,
                         criteria=extra["criteria"],
@@ -819,6 +832,7 @@ class Worker:
                         ),
                         continuations_used=continuations_used,
                         remaining_budget_cents=remaining_budget,
+                        plan_brief=plan_brief,
                     )
                     result["completion_review"] = review_verdict.to_dict()
                     if hasattr(self.controller, "record_completion_review"):

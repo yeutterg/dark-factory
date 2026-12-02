@@ -164,6 +164,7 @@ def validate_completion_review_table(
             "pricing_evidence",
             "budget_cents",
             "max_continuations",
+            "max_plan_chars",
             "max_diff_chars",
             "max_output_chars",
             "max_output_tokens",
@@ -179,6 +180,8 @@ def validate_completion_review_table(
     if integer_fn(table, "max_continuations", 2, 0) > 3:
         raise error_cls("completion_review.max_continuations must be <= 3")
     integer_fn(table, "budget_cents", 10, 0)
+    if integer_fn(table, "max_plan_chars", 3000, 500) > 12000:
+        raise error_cls("completion_review.max_plan_chars must be <= 12000")
     if integer_fn(table, "max_diff_chars", 6000, 500) > 24000:
         raise error_cls("completion_review.max_diff_chars must be <= 24000")
     if integer_fn(table, "max_output_chars", 2000, 200) > 8000:

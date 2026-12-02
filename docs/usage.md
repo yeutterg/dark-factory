@@ -381,7 +381,7 @@ arrays speaking the same JSON contract.
 
 #### Status-driven completion review (token-light)
 
-An optional `[completion_review]` table supervises implementation runs using native Herdr/Rex agent status (`herdr agent get` / `rex block call ... program_status` via OSC 7501) with zero LLM calls while the harness is working. When a harness stops or reports `blocked`, deterministic checks run first (auth prompts escalate immediately at 0 tokens; empty diffs with unfinished items auto-continue at 0 tokens). If a cheap flash model is configured, it runs only after a stop against a compact diffstat/diff (skipping lockfiles) and redacted output tail (`max_output_tokens <= 512`), returning `complete`, `continue` (checkpoint-and-resume with concrete remaining gaps, capped at `max_continuations <= 3`), or `escalate_human`.
+An optional `[completion_review]` table supervises implementation runs using native Herdr/Rex agent status (`herdr agent get` / `rex block call ... program_status` via OSC 7501) with zero LLM calls while the harness is working. When a harness stops or reports `blocked`, deterministic checks run first (auth prompts escalate immediately at 0 tokens; empty diffs with unfinished items auto-continue at 0 tokens; a first `question` in deterministic-only mode nudges once back to the approved spec/plan and most-robust-choice rule at 0 tokens). If a cheap flash model is configured, it runs only after a stop against a bounded spec/plan brief (`max_plan_chars`), compact diffstat/diff (skipping lockfiles), and redacted output tail (`max_output_tokens <= 512`), returning `complete`, `continue` (answering from the spec/plan, instructing the most robust/strongest choice when open within scope, or listing remaining gaps, capped at `max_continuations <= 3`), or `escalate_human`.
 
 ```toml
 [completion_review]
@@ -397,6 +397,7 @@ input_price = 0.15
 output_price = 0.60
 pricing_evidence = "OpenAI pricing table"
 budget_cents = 10
+max_plan_chars = 3000
 max_diff_chars = 6000
 max_output_chars = 2000
 max_output_tokens = 256
