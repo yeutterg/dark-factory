@@ -22,10 +22,10 @@ CATEGORY_TEXT = {
     "worker_lost": "the worker stopped responding",
     "worker_error": "the worker hit an unexpected error",
     "provider": "the model provider returned a temporary error",
-    "invalid_output": "the agent's answer was not in the expected format",
-    "intervention": "an operator intervened to guide the step",
+    "invalid_output": "the agent's reply could not be parsed",
+    "intervention": "an operator sent guidance to the step",
     "completion_continuation": "completion review found remaining work to finish",
-    "needs_attention": "the agent stopped and needs operator attention",
+    "needs_attention": "paused to ask you a question",
     "time_limit": "the step ran out of time",
     "credentials": "the route's credential was unavailable",
     "archive": "the attempt's work could not be archived",
@@ -68,7 +68,10 @@ def categorize(error: str, timed_out: bool) -> str:
         return "intervention"
     if text.startswith("completion review:"):
         return "completion_continuation"
-    if text.startswith("agent needs attention:") or "blocking question" in text.lower():
+    if (
+        text.startswith(("needs your answer:", "agent needs attention:"))
+        or "blocking question" in text.lower()
+    ):
         return "needs_attention"
     if text.startswith("worker interrupted"):
         return "worker_lost"
@@ -106,6 +109,7 @@ def is_interruption(error: str, timed_out: bool, failure_kind: str | None) -> bo
                 "archive failed",
                 "operator intervention",
                 "completion review:",
+                "needs your answer:",
                 "agent needs attention:",
             )
         )

@@ -247,6 +247,34 @@ class DarkFactoryApp(App[None]):
                 {"work_item_id": item["id"]},
             )
         elif status == "interrupted":
+            questions = item.get("questions") or []
+            if questions:
+                first = questions[0] if isinstance(questions[0], dict) else {}
+                q_text = str(first.get("question") or "Answer the planner's question")
+                rec = str(first.get("recommendation") or "")
+                prompt = f"{number}: {q_text}"
+                if rec:
+                    prompt += f"\nSuggested: {rec}"
+
+                async def submit_answer(reply: str | None) -> None:
+                    if not reply:
+                        return
+                    try:
+                        await self._run(
+                            "answer", {"work_item_id": item["id"], "message": reply}
+                        )
+                        self.notify(f"Answer saved; planning {number} again")
+                    except (ControllerError, OSError, ValueError) as exc:
+                        self.notify(str(exc), severity="error", timeout=8)
+
+                self.push_screen(
+                    TextPrompt(
+                        prompt,
+                        "Type your decision so planning can continue",
+                    ),
+                    submit_answer,
+                )
+                return
             blockers = (item.get("interruption") or {}).get("blockers") or []
             if blockers:
                 self.notify(

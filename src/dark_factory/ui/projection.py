@@ -204,6 +204,7 @@ def _interruption(controller: Controller, root_id: str) -> dict[str, Any] | None
         "job_id": row["job_id"],
         "attempt_id": row["attempt_id"],
         "at": row["at"],
+        "category": row["category"],
         "cause": CATEGORY_TEXT.get(row["category"], row["category"]),
         "detail": row["detail"],
         "outcome": row["outcome"],
@@ -214,11 +215,22 @@ def _interruption(controller: Controller, root_id: str) -> dict[str, Any] | None
     }
 
 
+def _questions(row: Any) -> list[dict[str, Any]]:
+    """Blocking or pending planner questions recorded on this item."""
+    raw = (
+        _json(row["plan_json"], {}).get("needs_input")
+        or _json(row["packet_json"], {}).get("needs_input")
+        or []
+    )
+    return [q for q in raw if isinstance(q, dict) and q.get("question")]
+
+
 def _summary(
     row: Any,
     steps: list[dict[str, Any]],
     next_action: dict,
     interruption: dict[str, Any] | None = None,
+    questions: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Up to three plain-language lines for an item that needs a person."""
 
@@ -246,6 +258,12 @@ def _summary(
             lines.append(str(next_action["reason"]).capitalize() + ".")
     elif status == "selected":
         lines.append("Not planned yet. Planning reads the issue and proposes steps.")
+    elif status == "interrupted" and questions:
+        first = questions[0]
+        lines.append("Question: " + str(first.get("question", "")).strip())
+        if first.get("recommendation"):
+            lines.append("Suggested: " + str(first.get("recommendation", "")).strip())
+        lines.append("Press y to answer and continue planning.")
     elif status == "interrupted" and interruption:
         step = next((s for s in steps if s["id"] == interruption["job_id"]), None)
         name = step["name"] if step else "A step"
@@ -339,6 +357,7 @@ def _work_item(
     status = row["status"]
     next_action = continuation["next_action"]
     interruption = _interruption(controller, row["id"])
+    questions = _questions(row)
     task_view = controller.tasks_view(row["id"])
     supervisor_usage = controller.store.one(
         """SELECT COUNT(*) calls,COALESCE(SUM(cost_cents),0) cost_cents
@@ -416,7 +435,8 @@ def _work_item(
             else None
         ),
         "evals": {},
-        "summary": _summary(row, steps, next_action, interruption),
+        "questions": questions,
+        "summary": _summary(row, steps, next_action, interruption, questions),
         "interruption": interruption,
         "acceptance": controller.coverage(row["id"])
         if include_detail and row["snapshot_json"] and row["plan_json"]

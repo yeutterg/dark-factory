@@ -483,6 +483,22 @@ class ExternalWorkMixin(ControllerCore):
             root["status"] == "awaiting_review" and review_phase != "pending"
         )
         has_worktree = bool(ext and ext["worktree"])
+        plan_doc = json.loads(root["plan_json"] or "{}")
+        packet_doc = json.loads(root["packet_json"] or "{}")
+        questions = plan_doc.get("needs_input") or packet_doc.get("needs_input") or []
+        paused_reason = None
+        if root["status"] == "interrupted":
+            interruption = self.store.one(
+                "SELECT category, detail FROM interruptions WHERE root_id=? "
+                "ORDER BY at DESC, id DESC LIMIT 1",
+                (wid,),
+            )
+            if interruption:
+                from dark_factory.resume_policy import CATEGORY_TEXT
+
+                paused_reason = interruption["detail"] or CATEGORY_TEXT.get(
+                    interruption["category"], interruption["category"]
+                )
         next_step = self._compute_next_step(
             status=root["status"],
             execution_mode=mode,
@@ -490,6 +506,9 @@ class ExternalWorkMixin(ControllerCore):
             review_phase=review_phase,
             awaiting_submission=awaiting_submission,
             has_worktree=has_worktree,
+            work_item_id=wid,
+            questions=questions,
+            paused_reason=paused_reason,
         )
         dispatch_blocked = (
             self._worker_capacity_blockers(wid)
@@ -501,7 +520,7 @@ class ExternalWorkMixin(ControllerCore):
                 **next_step,
                 "dispatch_blocked": dispatch_blocked,
                 "guidance": (
-                    f"{next_step['guidance']} Dispatch currently throttled: "
+                    f"{next_step['guidance']} Waiting on worker capacity: "
                     + "; ".join(dispatch_blocked)
                     + "."
                 ),
@@ -526,6 +545,10 @@ class ExternalWorkMixin(ControllerCore):
             "open_findings": external.get("unresolved_findings", []),
             "awaiting_submission": awaiting_submission,
         }
+        if questions:
+            result["questions"] = questions
+        if paused_reason:
+            result["paused_reason"] = paused_reason
         worker_pressure = self._worker_pressure()
         if worker_pressure:
             result["worker_pressure"] = worker_pressure
@@ -625,25 +648,29 @@ class ExternalWorkMixin(ControllerCore):
         review_phase: str | None,
         awaiting_submission: bool,
         has_worktree: bool,
+        work_item_id: str | None = None,
+        questions: list[dict] | None = None,
+        paused_reason: str | None = None,
     ) -> dict[str, object]:
+        wid_hint = work_item_id or "<work_item_id>"
         if status == "selected":
             return {
                 "who_acts": "mcp",
                 "next_tool": "work_plan",
-                "missing": ["plan draft or planning request"],
+                "missing": ["plan"],
                 "guidance": (
-                    "Call work_plan to submit a plan draft or ask the factory "
-                    "planner to draft one."
+                    "Ready to start planning. Call work_plan to draft a plan "
+                    "for this task."
                 ),
             }
         if status == "planning":
             return {
                 "who_acts": "worker",
                 "next_tool": "work_wait",
-                "missing": ["factory planner and critic completion"],
+                "missing": ["plan and review to finish"],
                 "guidance": (
-                    "Factory is drafting and critiquing the plan. Call work_wait "
-                    "until awaiting_approval."
+                    "Drafting and checking the plan now. Wait with work_wait "
+                    "until it is ready for approval."
                 ),
             }
         if status == "awaiting_approval":
@@ -652,8 +679,8 @@ class ExternalWorkMixin(ControllerCore):
                 "next_tool": "work_wait",
                 "missing": ["human plan approval"],
                 "guidance": (
-                    "Waiting for an operator to approve the plan in the TUI, "
-                    "Web UI, or CLI. Poll with work_wait."
+                    "Plan is ready for your approval. Approve it in the TUI (press y) "
+                    f"or CLI (`dark-factory approve {wid_hint}`) so coding can start."
                 ),
             }
         if status in {"approved", "running"}:
@@ -662,23 +689,21 @@ class ExternalWorkMixin(ControllerCore):
                 return {
                     "who_acts": "mcp",
                     "next_tool": tool,
-                    "missing": ["candidate code submission"],
+                    "missing": ["code changes"],
                     "guidance": (
-                        "Edit inside the checked-out worktree and call work_submit."
+                        "Finish your edits in the worktree and submit them with work_submit."
                         if has_worktree
-                        else "Call work_checkout to get the factory-owned worktree, "
-                        "make changes within allowed_paths, then call work_submit."
+                        else "Call work_checkout to open the worktree, make your changes, "
+                        "then submit them with work_submit."
                     ),
                 }
             return {
                 "who_acts": "worker",
                 "next_tool": "work_wait",
-                "missing": [
-                    "implementation, verification checks, and independent review"
-                ],
+                "missing": ["coding, tests, and code review"],
                 "guidance": (
-                    "Factory worker is executing the approved plan. Call work_wait "
-                    "until ready_for_review."
+                    "Coding, running checks, and reviewing the changes now. "
+                    "Wait with work_wait until it is ready for your review."
                 ),
             }
         if status == "awaiting_review":
@@ -686,30 +711,54 @@ class ExternalWorkMixin(ControllerCore):
                 return {
                     "who_acts": "mcp",
                     "next_tool": "work_review_bundle",
-                    "missing": ["review inspection and human acceptance"],
+                    "missing": ["review and final acceptance"],
                     "guidance": (
-                        "Candidate is ready for review. Call work_review_bundle to "
-                        "inspect the diff and checks, submit work_feedback if fixes "
-                        "are needed, or wait for human acceptance."
+                        "Changes passed checks and review. Call work_review_bundle to "
+                        "inspect the diff, send feedback with work_feedback if anything "
+                        "needs fixing, or accept it in the TUI/CLI."
                     ),
                 }
             return {
                 "who_acts": "worker",
                 "next_tool": "work_wait",
-                "missing": ["external review checks"],
+                "missing": ["external PR checks or reviews"],
                 "guidance": (
                     f"Waiting on external review ({review_phase or 'pending'}). "
                     "Call work_wait."
                 ),
             }
         if status == "interrupted":
+            if questions:
+                first = questions[0] if isinstance(questions[0], dict) else {}
+                q_text = str(first.get("question") or "").strip()
+                rec = str(first.get("recommendation") or "").strip()
+                summary = f" {q_text}" if q_text else ""
+                if rec:
+                    summary += f" Recommendation: {rec}"
+                return {
+                    "who_acts": "human",
+                    "next_tool": "work_wait",
+                    "missing": [
+                        str(q.get("question") or "answer to planner question")
+                        for q in questions
+                        if isinstance(q, dict)
+                    ]
+                    or ["answer to planner question"],
+                    "guidance": (
+                        f"Paused with a question before coding can start.{summary} "
+                        f"Answer with `dark-factory answer {wid_hint} --message '...'` "
+                        "or press y in the TUI to continue."
+                    ),
+                }
+            reason_text = f": {paused_reason}" if paused_reason else ""
             return {
                 "who_acts": "human",
                 "next_tool": "work_wait",
-                "missing": ["human decision to continue, intervene, or stop"],
+                "missing": ["human decision to resume or stop"],
                 "guidance": (
-                    "Run is paused for operator attention. An operator can run "
-                    "continue-work, intervene, or stop-work."
+                    f"Paused{reason_text}. Resume with `dark-factory continue-work {wid_hint}`, "
+                    f"send guidance with `dark-factory intervene {wid_hint} --message '...'`, "
+                    f"or replan with `dark-factory answer {wid_hint} --message '...'`."
                 ),
             }
         if status == "accepted":
@@ -717,26 +766,31 @@ class ExternalWorkMixin(ControllerCore):
                 "who_acts": "done",
                 "next_tool": None,
                 "missing": [],
-                "guidance": "Work item is accepted and complete.",
+                "guidance": "Accepted and complete.",
             }
         return {
             "who_acts": "done",
             "next_tool": None,
             "missing": [],
-            "guidance": f"Work item ended in terminal state '{status}'.",
+            "guidance": f"Ended with status '{status}'. Replan with `dark-factory plan {wid_hint}` if you want to try again.",
         }
 
     def work_next(self, wid=None, actor=None):
         """Self-guiding status helper: reports the exact next step and what is missing."""
         if wid:
             status = self.work_status(wid, actor)
-            return {
+            out = {
                 "work_item_id": wid,
                 "status": status["status"],
                 "execution_mode": status["execution_mode"],
                 "ready_for_review": status["ready_for_review"],
                 **status["next_step"],
             }
+            if status.get("questions"):
+                out["questions"] = status["questions"]
+            if status.get("paused_reason"):
+                out["paused_reason"] = status["paused_reason"]
+            return out
         rows = self.store.query(
             """SELECT e.root_id,w.repo,w.title,w.status
                FROM external_work e JOIN work_items w ON w.id=e.root_id
@@ -748,18 +802,21 @@ class ExternalWorkMixin(ControllerCore):
         active = []
         for row in rows:
             st = self.work_status(row["root_id"], actor)
-            active.append(
-                {
-                    "work_item_id": row["root_id"],
-                    "repo": row["repo"],
-                    "title": row["title"],
-                    "status": st["status"],
-                    **st["next_step"],
-                }
-            )
+            entry = {
+                "work_item_id": row["root_id"],
+                "repo": row["repo"],
+                "title": row["title"],
+                "status": st["status"],
+                **st["next_step"],
+            }
+            if st.get("questions"):
+                entry["questions"] = st["questions"]
+            if st.get("paused_reason"):
+                entry["paused_reason"] = st["paused_reason"]
+            active.append(entry)
         if active:
             top = active[0]
-            return {
+            out = {
                 "configured_repositories": list(self.cfg.repositories),
                 "active_work_items": active,
                 "work_item_id": top["work_item_id"],
@@ -769,6 +826,11 @@ class ExternalWorkMixin(ControllerCore):
                 "guidance": top["guidance"],
                 "dispatch_blocked": top.get("dispatch_blocked", []),
             }
+            if top.get("questions"):
+                out["questions"] = top["questions"]
+            if top.get("paused_reason"):
+                out["paused_reason"] = top["paused_reason"]
+            return out
         return {
             "configured_repositories": list(self.cfg.repositories),
             "active_work_items": [],

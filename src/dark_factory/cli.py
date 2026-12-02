@@ -180,6 +180,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("work_item_id")
     p_plan.add_argument("--actor", default="operator")
+    p_answer = sub.add_parser(
+        "answer",
+        help="Answer a planner question and continue planning immediately",
+    )
+    p_answer.add_argument("work_item_id")
+    p_answer.add_argument(
+        "-m",
+        "--message",
+        required=True,
+        help="Your answer or decision for the planner",
+    )
+    p_answer.add_argument("--actor", default="operator")
     p_approve = sub.add_parser("approve")
     p_approve.add_argument("work_item_id")
     p_approve.add_argument(

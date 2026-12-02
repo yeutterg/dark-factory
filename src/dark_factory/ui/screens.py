@@ -1005,7 +1005,11 @@ class IssueScreen(FactoryScreen):
                 else "you check the result and accept it (y)"
             )
         elif kind == "human_resume":
-            text = "you resume from saved work (y) or stop (n)"
+            text = (
+                "answer the question (y) → plan continues automatically"
+                if item.get("questions")
+                else "you resume from saved work (y) or stop (n)"
+            )
         elif kind == "complete":
             text = "accepted · merging stays with you"
         elif kind == "blocked":
@@ -1190,12 +1194,34 @@ class IssueScreen(FactoryScreen):
         if step.get("error"):
             parts.append(Text(step["error"], style=r.HAZARD))
             parts.append(Text(""))
+        questions = item.get("questions") or []
+        if questions and item["status"] == "interrupted":
+            parts.append(Text("waiting for your answer", style=f"bold {r.AMBER}"))
+            for q in questions:
+                if not isinstance(q, dict):
+                    continue
+                if q.get("question"):
+                    parts.append(Text(f"  ? {q['question']}", style=r.FG))
+                if q.get("recommendation"):
+                    parts.append(
+                        Text(f"    Suggested: {q['recommendation']}", style=r.MINT)
+                    )
+                if q.get("consequence"):
+                    parts.append(Text(f"    Impact: {q['consequence']}", style=r.DIM))
+            parts.append(
+                Text("  Press y to answer and continue planning.", style=r.AMBER)
+            )
+            parts.append(Text(""))
         interruption = item.get("interruption") or {}
         if interruption.get("job_id") == step["id"]:
             outcome = {
                 "pending": "deciding what to do",
                 "auto_resumed": "resumed automatically from its saved work",
-                "asked": "waiting for you: y resumes, n stops",
+                "asked": (
+                    "waiting for your answer: y answers & continues, n stops"
+                    if questions
+                    else "waiting for you: y resumes, n stops"
+                ),
                 "resumed": f"resumed by {interruption.get('actor') or 'you'}",
                 "stopped": f"stopped by {interruption.get('actor') or 'you'}",
             }.get(interruption["outcome"], interruption["outcome"])
@@ -1279,6 +1305,10 @@ class IssueScreen(FactoryScreen):
             ("needs_input", "questions"),
         ):
             values = proposal.get(key)
+            if key == "needs_input" and not values:
+                values = item.get("questions") or (item.get("plan") or {}).get(
+                    "needs_input"
+                )
             if key == "test_instructions" and isinstance(values, list):
                 values = [t for t in values if isinstance(t, dict)]
             if values:

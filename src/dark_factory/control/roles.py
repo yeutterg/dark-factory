@@ -70,9 +70,9 @@ class BlockingQuestionError(ValueError):
             str(q.get("question") or "").strip() for q in questions if q.get("question")
         )[:500]
         detail = (
-            f"blocking question requires operator decision and replan: {summary}"
+            f"needs your answer: {summary}"
             if summary
-            else "blocking question requires operator decision and replan"
+            else "needs your answer before coding can start"
         )
         super().__init__(detail)
 

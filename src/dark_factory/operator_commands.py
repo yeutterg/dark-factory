@@ -85,6 +85,12 @@ COMMANDS: dict[str, OperatorCommand] = {
         ),
         OperatorCommand("plan", _plan, ("work_item_id",)),
         OperatorCommand(
+            "answer",
+            lambda c, p, a: c.answer(p["work_item_id"], p["message"], a),
+            ("work_item_id", "message"),
+            render=_pretty,
+        ),
+        OperatorCommand(
             "proposal",
             lambda c, p, a: c.proposal(p.get("work_item_id"), p.get("version")),
             ("work_item_id", "version"),
