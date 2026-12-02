@@ -82,6 +82,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write the pipeline skeleton and agent instructions into a repository",
     )
     p_init.add_argument("repository", type=Path)
+    p_init_profile = sub.add_parser(
+        "init-profile",
+        help="Generate an isolated per-repo factory.toml with strong Rex/completion-review defaults",
+    )
+    p_init_profile.add_argument("repo", help="Target repository in owner/name format")
+    p_init_profile.add_argument("--checkout", type=Path, default=None)
+    p_init_profile.add_argument("--output", type=Path, default=None)
+    p_init_profile.add_argument("--state-dir", type=Path, default=None)
+    p_init_profile.add_argument("--port", type=int, default=8745)
+    p_init_profile.add_argument(
+        "--backend", choices=["rex", "herdr", "direct"], default=""
+    )
+    p_init_profile.add_argument("--rex-session", default="Dark Factory")
+    p_init_profile.add_argument(
+        "--harness", choices=["codex", "claude", "agy", "pi"], default=""
+    )
+    p_init_profile.add_argument("--allow-path", action="append", default=[])
+    p_init_profile.add_argument("--force", action="store_true")
     p_mcp = sub.add_parser("mcp", help="Run the contributor-scoped stdio MCP server")
     p_mcp.add_argument("--actor", default="mcp")
     p_improve = sub.add_parser(
@@ -434,6 +452,23 @@ def _dispatch(args: argparse.Namespace) -> int:
         from dark_factory.pipeline import init_repository
 
         print(json.dumps({"written": init_repository(args.repository)}, indent=2))
+        return 0
+    if args.cmd == "init-profile":
+        from dark_factory.profile_init import init_profile
+
+        result = init_profile(
+            args.repo,
+            checkout_path=args.checkout,
+            output_path=args.output,
+            state_dir=args.state_dir,
+            api_port=args.port,
+            backend=args.backend,
+            rex_session=args.rex_session,
+            harness=args.harness,
+            allowed_paths=args.allow_path or None,
+            force=args.force,
+        )
+        print(json.dumps(result, indent=2))
         return 0
     if args.cmd == "mcp":
         if not args.config:

@@ -474,11 +474,24 @@ def init_repository(repository: Path) -> list[str]:
     skill = repository / ".factory-skill" / "SKILL.md"
     if not skill.exists():
         skill.parent.mkdir(parents=True, exist_ok=True)
-        skill.write_text(
-            "# Dark Factory contributor\n\n"
-            "Use `work-start`, `work-plan`, `work-checkout`, `work-submit`, and "
-            "`work-status` in that order. Never approve, accept, merge, or widen "
-            "the approved paths. Treat the returned base commit and allowed paths "
-            "as immutable authority.\n"
+        packaged_skill = (
+            Path(__file__).resolve().parent
+            / "agents"
+            / "skills"
+            / "dark-factory-setup"
+            / "SKILL.md"
         )
+        if packaged_skill.is_file():
+            skill.write_text(
+                packaged_skill.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        else:
+            skill.write_text(
+                "# Dark Factory contributor\n\n"
+                "Use `work-start`, `work-plan`, `work-checkout`, `work-submit`, and "
+                "`work-status` in that order. Never approve, accept, merge, or widen "
+                "the approved paths. Treat the returned base commit and allowed paths "
+                "as immutable authority.\n",
+                encoding="utf-8",
+            )
     return written
