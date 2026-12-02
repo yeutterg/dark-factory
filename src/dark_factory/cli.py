@@ -558,6 +558,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd in {"execution-worker", "runner"}:
         import tomllib
 
+        from dark_factory.config import load_sibling_tokens
         from dark_factory.execution.client import WorkerClient
 
         load_sibling_tokens(args.profile)
