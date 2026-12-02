@@ -142,8 +142,7 @@ class ClaudeCodeHarness(StreamingCliHarness):
             "--allowedTools",
             tools,
             "--permission-mode",
-            "bypassPermissions",
-            "--dangerously-skip-permissions",
+            "dontAsk",
             "--model",
             route["model"],
             "--effort",
@@ -279,18 +278,24 @@ class ClaudeCodeHarness(StreamingCliHarness):
                     redactions=extra.get("redactions"),
                 )
                 lines.flush()
+                if code or self._cancel.is_set():
+                    err_tail = stderr.decode(errors="replace")[-1000:].strip()
+                    error = error or (
+                        f"Claude process stopped (exit {code}): {err_tail}"
+                        if err_tail
+                        else f"Claude process stopped (exit {code})"
+                    )
                 if not initialized or not session_id or terminal is None:
                     error = error or "incomplete Claude event stream"
                 elif (
                     terminal.get("is_error") is not False
                     or terminal.get("subtype") != "success"
                 ):
-                    error = error or "Claude did not complete successfully"
-                if code or self._cancel.is_set():
-                    error = (
-                        error
-                        or "Claude process stopped: "
-                        + stderr.decode(errors="replace")[-1000:]
+                    detail = str(terminal.get("result") or "").strip()[:400]
+                    error = error or (
+                        f"Claude did not complete successfully: {detail}"
+                        if detail
+                        else "Claude did not complete successfully"
                     )
                 answer = terminal.get("result", "") if terminal else ""
                 if not isinstance(answer, str) or not answer.strip():

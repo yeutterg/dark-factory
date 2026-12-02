@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import json
+import re
+
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
 
 
 def strip_json_fences(output: str) -> str:
-    """Strip a single surrounding markdown code fence from structured JSON output."""
+    """Extract structured JSON from raw text or a markdown code fence (even with leading prose)."""
     text = output.strip()
     if text.startswith("```") and text.endswith("```"):
-        text = "\n".join(text.splitlines()[1:-1])
+        return "\n".join(text.splitlines()[1:-1]).strip()
+    if not text.startswith("{"):
+        matches = _FENCED_JSON_RE.findall(text)
+        for candidate in reversed(matches):
+            body = candidate.strip()
+            if body.startswith("{") and body.endswith("}"):
+                return body
     return text
 
 

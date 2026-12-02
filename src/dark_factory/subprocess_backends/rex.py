@@ -57,10 +57,39 @@ def _parse_rex_program_status(output: str) -> AgentStatus:
     return best
 
 
+def _extract_block_id_from_obj(data: Any) -> str:
+    if not isinstance(data, dict):
+        return ""
+    for key in ("block_id", "id"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    block_ids = data.get("block_ids")
+    if isinstance(block_ids, list):
+        for item in block_ids:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    block = data.get("block")
+    if isinstance(block, dict):
+        for key in ("id", "block_id"):
+            val = block.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
 def _extract_block_id(output: str) -> str:
     text = output.strip()
     if not text:
         return ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        found = _extract_block_id_from_obj(parsed)
+        if found:
+            return found
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -69,17 +98,9 @@ def _extract_block_id(output: str) -> str:
             data = json.loads(line)
         except ValueError:
             continue
-        if isinstance(data, dict):
-            for key in ("block_id", "id"):
-                val = data.get(key)
-                if isinstance(val, str) and val.strip():
-                    return val.strip()
-            block = data.get("block")
-            if isinstance(block, dict):
-                for key in ("id", "block_id"):
-                    val = block.get(key)
-                    if isinstance(val, str) and val.strip():
-                        return val.strip()
+        found = _extract_block_id_from_obj(data)
+        if found:
+            return found
     return ""
 
 

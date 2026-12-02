@@ -74,9 +74,23 @@ def test_claude_code_runs_in_yolo_bypass_mode_with_read_only_tools(
     )
     assert len(seen_argvs) == 2
     run_argv = seen_argvs[1]
-    assert "--dangerously-skip-permissions" in run_argv
-    assert run_argv[run_argv.index("--permission-mode") + 1] == "bypassPermissions"
+    assert "--restricted" in run_argv
+    assert "--dangerously-skip-permissions" not in run_argv
+    assert run_argv[run_argv.index("--permission-mode") + 1] == "dontAsk"
     assert run_argv[run_argv.index("--tools") + 1] == "Glob,Grep,Read"
+
+
+def test_rex_extract_block_id_multiline_block_ids_and_fenced_json_with_prose():
+    from dark_factory.control.roles import strip_json_fences
+    from dark_factory.subprocess_backends.rex import _extract_block_id
+
+    pretty = (
+        '{\n  "window_id": "window:1",\n  "block_ids": [\n    "block:abc-123"\n  ]\n}\n'
+    )
+    assert _extract_block_id(pretty) == "block:abc-123"
+
+    raw = 'I have enough context. Here is the plan:\n\n```json\n{"ok": true}\n```\n'
+    assert json.loads(strip_json_fences(raw)) == {"ok": True}
 
 
 def test_live_operator_intervention_checkpoints_resumes_and_completes(
