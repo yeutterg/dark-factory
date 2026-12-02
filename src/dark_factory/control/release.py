@@ -650,51 +650,60 @@ class ReleaseMixin(ControllerCore):
     def release_approve(self, rid, gate, actor, asynchronous=False):
         if gate not in {"package", "promote"}:
             raise ControllerError("gate must be package or promote")
-        release = self._release(rid)
         self._require_human(actor, {"snapshot_json": json.dumps({"simulation": False})})
         expected = {
             "package": "awaiting_package_approval",
             "promote": "awaiting_promotion_approval",
         }[gate]
-        if release["status"] != expected:
-            raise ControllerError(
-                f"release is {release['status']}; {gate} approval needs {expected}"
-            )
-        digest = release["package_digest"]
-        if not digest:
-            raise ControllerError("there is no package to approve")
-        if gate == "promote":
-            approved = self.store.one(
-                "SELECT digest,actor FROM release_approvals WHERE release_id=? AND gate='package'",
-                (rid,),
-            )
-            if not approved or approved["digest"] != digest:
+        with self._lock(rid):
+            release = self._release(rid)
+            if release["status"] != expected:
                 raise ControllerError(
-                    "the package approval no longer covers this package"
+                    f"release is {release['status']}; {gate} approval needs {expected}"
                 )
-            if (
-                self.cfg.raw.get("operators", {}).get(
-                    "require_distinct_approvers", False
+            digest = release["package_digest"]
+            if not digest:
+                raise ControllerError("there is no package to approve")
+            if gate == "promote":
+                approved = self.store.one(
+                    "SELECT digest,actor FROM release_approvals WHERE release_id=? AND gate='package'",
+                    (rid,),
                 )
-                and approved["actor"] == actor
-            ):
-                raise ControllerError(
-                    "promotion approval requires a different operator"
+                if not approved or approved["digest"] != digest:
+                    raise ControllerError(
+                        "the package approval no longer covers this package"
+                    )
+                if (
+                    self.cfg.raw.get("operators", {}).get(
+                        "require_distinct_approvers", False
+                    )
+                    and approved["actor"] == actor
+                ):
+                    raise ControllerError(
+                        "promotion approval requires a different operator"
+                    )
+            with self.store.transaction():
+                changed = self.store.execute(
+                    "UPDATE releases SET status=? WHERE id=? AND status=?",
+                    (
+                        "package_approved"
+                        if gate == "package"
+                        else "promotion_approved",
+                        rid,
+                        expected,
+                    ),
                 )
-        self.store.execute(
-            "INSERT OR REPLACE INTO release_approvals(release_id,gate,actor,at,digest) VALUES (?,?,?,?,?)",
-            (rid, gate, actor, now_iso(), digest),
-        )
-        self.store.execute(
-            "UPDATE releases SET status=? WHERE id=?",
-            (
-                "package_approved" if gate == "package" else "promotion_approved",
-                rid,
-            ),
-        )
-        self.store.audit(
-            actor, "release.approve", {"release": rid, "gate": gate, "digest": digest}
-        )
+                if changed.rowcount != 1:
+                    raise ControllerError(f"release state changed concurrently ({rid})")
+                self.store.execute(
+                    "INSERT OR REPLACE INTO release_approvals(release_id,gate,actor,at,digest) VALUES (?,?,?,?,?)",
+                    (rid, gate, actor, now_iso(), digest),
+                )
+                self.store.audit(
+                    actor,
+                    "release.approve",
+                    {"release": rid, "gate": gate, "digest": digest},
+                )
         if gate == "promote" and not asynchronous:
             return self._run_promote(rid)
         return self.release_status(rid)
@@ -748,7 +757,12 @@ class ReleaseMixin(ControllerCore):
                     (rid,),
                 )
                 return self.release_status(rid)
-        self.store.execute("UPDATE releases SET status='promoted' WHERE id=?", (rid,))
+        changed = self.store.execute(
+            "UPDATE releases SET status='promoted' WHERE id=? AND status='promoting'",
+            (rid,),
+        )
+        if changed.rowcount != 1:
+            return self.release_status(rid)
         return self.release_run_stage(rid) and self.release_status(rid)
 
     def release_confirm(self, rid, item, actor, evidence=""):
@@ -908,56 +922,88 @@ class ReleaseMixin(ControllerCore):
     def release_retry(self, rid, actor):
         """A person retries a failed release from the stage that failed."""
         self._require_human(actor, {"snapshot_json": json.dumps({"simulation": False})})
-        release = self._release(rid)
-        if release["status"] != "failed":
-            raise ControllerError(f"release is {release['status']}, not failed")
-        failed = self.store.one(
-            "SELECT stage FROM release_stages WHERE release_id=? AND status='failed' "
-            "ORDER BY rowid DESC LIMIT 1",
-            (rid,),
-        )
-        if failed is None:
-            raise ControllerError("no failed stage to retry")
-        stage = failed["stage"]
-        order = ("build", "test", "package", "stage", "verify", "promote", "close")
-        for later in order[order.index(stage) :]:
-            self.store.execute(
-                "DELETE FROM release_stages WHERE release_id=? AND stage=?",
-                (rid, later),
-            )
-        if stage in AUTOMATIC_FIRST:
-            status = "assembled"
-            self.store.execute(
-                "UPDATE releases SET package_digest=NULL WHERE id=?", (rid,)
-            )
-            self.store.execute(
-                "DELETE FROM release_approvals WHERE release_id=?", (rid,)
-            )
-        elif stage in AFTER_PACKAGE_APPROVAL:
-            status = "package_approved"
-        else:
-            status = "awaiting_promotion_approval"  # promotion needs a fresh decision
-            self.store.execute(
-                "DELETE FROM release_approvals WHERE release_id=? AND gate='promote'",
+        with self._lock(rid):
+            release = self._release(rid)
+            if release["status"] != "failed":
+                raise ControllerError(f"release is {release['status']}, not failed")
+            failed = self.store.one(
+                "SELECT stage FROM release_stages WHERE release_id=? AND status='failed' "
+                "ORDER BY rowid DESC LIMIT 1",
                 (rid,),
             )
-        self.store.execute(
-            "UPDATE releases SET status=?,reason='' WHERE id=?", (status, rid)
-        )
-        self.store.audit(actor, "release.retry", {"release": rid, "stage": stage})
+            order = ("build", "test", "package", "stage", "verify", "promote", "close")
+            if failed is not None:
+                stage = failed["stage"]
+            else:
+                # Failures from package verification or restart recovery may have no failed stage row.
+                passed = {
+                    r["stage"]
+                    for r in self.store.query(
+                        "SELECT stage FROM release_stages WHERE release_id=? AND status IN ('passed','not_applicable')",
+                        (rid,),
+                    )
+                }
+                if "promote" not in passed and {"stage", "verify"} <= passed:
+                    stage = "promote"
+                elif "package" in passed:
+                    stage = "stage"
+                else:
+                    stage = "build"
+            with self.store.transaction():
+                for later in order[order.index(stage) :]:
+                    self.store.execute(
+                        "DELETE FROM release_stages WHERE release_id=? AND stage=?",
+                        (rid, later),
+                    )
+                if stage in AUTOMATIC_FIRST:
+                    status = "assembled"
+                    self.store.execute(
+                        "UPDATE releases SET package_digest=NULL WHERE id=?", (rid,)
+                    )
+                    self.store.execute(
+                        "DELETE FROM release_approvals WHERE release_id=?", (rid,)
+                    )
+                elif stage in AFTER_PACKAGE_APPROVAL:
+                    status = "package_approved"
+                else:
+                    status = "awaiting_promotion_approval"  # promotion needs a fresh decision
+                    self.store.execute(
+                        "DELETE FROM release_approvals WHERE release_id=? AND gate='promote'",
+                        (rid,),
+                    )
+                self.store.execute(
+                    "UPDATE releases SET status=?,reason='',verify_started_at=NULL,verify_next_poll_at=NULL "
+                    "WHERE id=? AND status='failed'",
+                    (status, rid),
+                )
+                self.store.audit(
+                    actor, "release.retry", {"release": rid, "stage": stage}
+                )
         return self.release_status(rid)
 
     def release_cancel(self, rid, actor):
         self._require_human(actor, {"snapshot_json": json.dumps({"simulation": False})})
-        release = self._release(rid)
-        if release["status"] in {"released", "cancelled"}:
-            raise ControllerError(f"release is already {release['status']}")
-        self.store.execute(
-            "UPDATE releases SET status='cancelled',reason='cancelled by a person' WHERE id=?",
-            (rid,),
-        )
-        shutil.rmtree(self._artifact_dir(rid), ignore_errors=True)
-        self.store.audit(actor, "release.cancel", {"release": rid})
+        with self._lock(rid):
+            release = self._release(rid)
+            if release["status"] in {"released", "cancelled", "promoted"}:
+                raise ControllerError(f"release is already {release['status']}")
+            promote = self._stage_row(rid, "promote")
+            if (
+                release["status"] == "promoting"
+                and promote
+                and promote["status"] == "passed"
+            ):
+                raise ControllerError(
+                    "cannot cancel release after promote stage already succeeded"
+                )
+            with self.store.transaction():
+                self.store.execute(
+                    "UPDATE releases SET status='cancelled',reason='cancelled by a person' "
+                    "WHERE id=? AND status NOT IN ('released','cancelled','promoted')",
+                    (rid,),
+                )
+                self.store.audit(actor, "release.cancel", {"release": rid})
+            shutil.rmtree(self._artifact_dir(rid), ignore_errors=True)
         return self.release_status(rid)
 
     def release_list(self):
@@ -1000,12 +1046,20 @@ class ReleaseMixin(ControllerCore):
         for stuck in self.store.query(
             "SELECT id FROM releases WHERE status='promoting'"
         ):
-            promote = self._stage_row(stuck["id"], "promote")
-            if (promote is None or promote["status"] != "passed") and not (
+            if (
                 self._release_threads.get(stuck["id"]) or threading.Thread()
             ).is_alive():
+                continue
+            promote = self._stage_row(stuck["id"], "promote")
+            if promote is not None and promote["status"] == "passed":
+                # Promote already succeeded before the crash; advance cleanly so close can run.
                 self.store.execute(
-                    "UPDATE releases SET status='failed',reason=? WHERE id=?",
+                    "UPDATE releases SET status='promoted',reason='' WHERE id=? AND status='promoting'",
+                    (stuck["id"],),
+                )
+            else:
+                self.store.execute(
+                    "UPDATE releases SET status='failed',reason=? WHERE id=? AND status='promoting'",
                     ("promote was interrupted by a restart", stuck["id"]),
                 )
         for row in self.store.query(

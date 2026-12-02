@@ -1,4 +1,4 @@
-"""Generate per-repository factory profiles with strong, safe defaults."""
+"""Machine-level setup and per-repository profile wizard with strong defaults."""
 
 from __future__ import annotations
 
@@ -9,41 +9,58 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from dark_factory.adapters.env import linux_bwrap
-from dark_factory.adapters.git.github import default_remote_url
+from dark_factory.adapters.git.github import (
+    CODE_HOST_CLI_TOOL,
+    default_remote_url,
+    detect_cli_login,
+)
+
+TOOL_NAMES = (CODE_HOST_CLI_TOOL, "codex", "claude-code", "agy", "pi")
+ROLES = ("planner", "critic", "coder", "reviewer")
+
+_HARNESS_ALIASES = {"claude": "claude-code"}
 
 _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     "codex": {
-        "model": "gpt-5.3-codex",
+        "binary": "codex",
+        "model": "gpt-5.6-sol",
         "account_kind": "subscription",
         "provider": "chatgpt-subscription",
         "endpoint": "https://chatgpt.com/backend-api",
         "auth_env": "CODEX_AUTH_JSON",
         "version_fallback": "codex-cli 0.1.0",
         "self_sandbox": True,
+        "read_only": False,
     },
-    "claude": {
-        "model": "claude-sonnet-4-5",
+    "claude-code": {
+        "binary": "claude",
+        "model": "claude-sonnet-4-5-20250929",
         "account_kind": "subscription",
         "provider": "claude-subscription",
         "endpoint": "https://api.anthropic.com",
         "auth_env": "CLAUDE_OAUTH_TOKEN",
         "version_fallback": "claude-code 2.0.0",
         "self_sandbox": False,
+        "read_only": True,
     },
     "agy": {
-        "model": "gemini-3-pro",
+        "binary": "agy",
+        "model": "gemini-2.5-pro",
         "account_kind": "api",
-        "provider": "google-antigravity",
+        "provider": "google-gemini-api",
         "endpoint": "https://generativelanguage.googleapis.com",
         "auth_env": "GEMINI_API_KEY",
         "version_fallback": "agy 1.0.0",
         "self_sandbox": False,
+        "read_only": False,
     },
     "pi": {
+        "binary": "pi",
         "model": "gpt-4o",
         "account_kind": "api",
         "provider": "openai",
@@ -51,8 +68,14 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
         "auth_env": "OPENAI_API_KEY",
         "version_fallback": "pi 1.0.0",
         "self_sandbox": False,
+        "read_only": False,
     },
 }
+
+
+def normalize_harness_name(name: str) -> str:
+    clean = (name or "").strip()
+    return _HARNESS_ALIASES.get(clean, clean)
 
 
 def _safe_slug(repo: str) -> str:
@@ -76,18 +99,23 @@ def _detect_version(binary: str, fallback: str) -> str:
     return fallback
 
 
-def _detect_harness(preferred: str = "") -> tuple[str, str]:
-    order = (
-        [preferred]
-        if preferred in _HARNESS_DEFAULTS
-        else ["codex", "claude", "agy", "pi"]
-    )
-    for name in order:
-        exe = shutil.which(name)
-        if exe:
-            return name, exe
-    chosen = preferred if preferred in _HARNESS_DEFAULTS else "codex"
-    return chosen, shutil.which(chosen) or chosen
+def _detect_harness_binary(harness: str) -> str:
+    hname = normalize_harness_name(harness)
+    binary_name = str(_HARNESS_DEFAULTS[hname]["binary"])
+    found = shutil.which(binary_name)
+    if found:
+        return str(Path(found).resolve())
+    return f"/usr/bin/{binary_name}"
+
+
+def _detect_default_coder_harness(preferred: str = "") -> str:
+    norm = normalize_harness_name(preferred)
+    if norm in _HARNESS_DEFAULTS and not _HARNESS_DEFAULTS[norm]["read_only"]:
+        return norm
+    for name in ("codex", "agy", "pi"):
+        if shutil.which(str(_HARNESS_DEFAULTS[name]["binary"])):
+            return name
+    return "codex"
 
 
 def _detect_backend(preferred: str = "") -> str:
@@ -100,6 +128,67 @@ def _detect_backend(preferred: str = "") -> str:
     return "direct"
 
 
+def _detect_host_login_bindings(home: Path | None = None) -> dict[str, dict[str, str]]:
+    """Detect existing host logins on this machine (metadata pointers only, no secrets read)."""
+    root = (home or Path.home()).expanduser().resolve()
+    codex_auth = root / ".codex" / "auth.json"
+    claude_creds = root / ".claude" / ".credentials.json"
+    return {
+        CODE_HOST_CLI_TOOL: detect_cli_login(),
+        "codex": {
+            "kind": "file",
+            "file": str(codex_auth),
+            "detected": "true" if codex_auth.is_file() else "false",
+        },
+        "claude-code": {
+            "kind": "json_file",
+            "file": str(claude_creds),
+            "json_path": "claudeAiOauth.accessToken",
+            "detected": "true" if claude_creds.is_file() else "false",
+        },
+        "agy": {
+            "kind": "env",
+            "env": "GEMINI_API_KEY",
+            "detected": "true" if bool(os.environ.get("GEMINI_API_KEY")) else "false",
+        },
+        "pi": {
+            "kind": "env",
+            "env": "OPENAI_API_KEY",
+            "detected": "true" if bool(os.environ.get("OPENAI_API_KEY")) else "false",
+        },
+    }
+
+
+def default_machine_path() -> Path:
+    return (Path.home() / ".config" / "dark-factory" / "machine.toml").resolve()
+
+
+def load_machine_config(path: Path | None = None) -> dict[str, Any]:
+    """Load machine.toml if present; otherwise return live auto-detected defaults."""
+    target = Path(path).expanduser().resolve() if path else default_machine_path()
+    detected = _detect_host_login_bindings()
+    defaults: dict[str, Any] = {
+        "schema_version": 1,
+        "subprocess": {
+            "backend": _detect_backend(),
+            "rex_session": "Dark Factory",
+            "rex_binary": shutil.which("rex") or "rex",
+            "herdr_binary": shutil.which("herdr") or "herdr",
+        },
+        "logins": {tool: {"mode": "inherit", **detected[tool]} for tool in TOOL_NAMES},
+    }
+    if not target.is_file():
+        return defaults
+    raw = tomllib.loads(target.read_text(encoding="utf-8"))
+    if isinstance(raw.get("subprocess"), dict):
+        defaults["subprocess"].update(raw["subprocess"])
+    if isinstance(raw.get("logins"), dict):
+        for tool in TOOL_NAMES:
+            if isinstance(raw["logins"].get(tool), dict):
+                defaults["logins"][tool].update(raw["logins"][tool])
+    return defaults
+
+
 def _toml_str(value: str) -> str:
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
@@ -107,6 +196,124 @@ def _toml_str(value: str) -> str:
 
 def _toml_list(items: list[str]) -> str:
     return "[" + ", ".join(_toml_str(item) for item in items) + "]"
+
+
+def init_machine(
+    *,
+    output_path: Path | None = None,
+    backend: str = "",
+    rex_session: str = "Dark Factory",
+    sandboxed_tools: list[str] | None = None,
+    sandbox_overrides: dict[str, str] | None = None,
+    interactive: bool = False,
+    force: bool = False,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Initialize machine-level defaults: inherit host logins unless sandboxed per tool."""
+    resolved_output = (
+        Path(output_path).expanduser().resolve()
+        if output_path
+        else default_machine_path()
+    )
+    if resolved_output.exists() and not force:
+        raise FileExistsError(
+            f"machine config already exists at {resolved_output} (pass --force to overwrite)"
+        )
+    chosen_backend = _detect_backend(backend)
+    detected = _detect_host_login_bindings(home=home)
+    sandboxed = {normalize_harness_name(t) for t in (sandboxed_tools or [])}
+    overrides = {
+        normalize_harness_name(k): v for k, v in (sandbox_overrides or {}).items()
+    }
+
+    if interactive:
+        answer = input(
+            f"Subprocess backend [rex/herdr/direct] ({chosen_backend}): "
+        ).strip()
+        if answer in {"rex", "herdr", "direct"}:
+            chosen_backend = answer
+        if chosen_backend == "rex":
+            sess = input(f"Rex session label ({rex_session}): ").strip()
+            if sess:
+                rex_session = sess
+        for tool in TOOL_NAMES:
+            default_mode = "sandboxed" if tool in sandboxed else "inherit"
+            choice = (
+                input(f"Login mode for {tool} [inherit/sandboxed] ({default_mode}): ")
+                .strip()
+                .lower()
+            )
+            if choice == "sandboxed":
+                sandboxed.add(tool)
+                cred_path = input(
+                    f"  Optional sandboxed credential file for {tool} (blank for env var): "
+                ).strip()
+                if cred_path:
+                    overrides[tool] = cred_path
+            elif choice == "inherit":
+                sandboxed.discard(tool)
+
+    lines = [
+        "# Machine-level Dark Factory defaults (keep untracked outside repositories).",
+        "schema_version = 1",
+        "",
+        "[subprocess]",
+        f"backend = {_toml_str(chosen_backend)}",
+        f"rex_session = {_toml_str(rex_session)}",
+        f"rex_binary = {_toml_str(shutil.which('rex') or 'rex')}",
+        f"herdr_binary = {_toml_str(shutil.which('herdr') or 'herdr')}",
+        "",
+    ]
+    login_summary: dict[str, dict[str, str]] = {}
+    for tool in TOOL_NAMES:
+        mode = "sandboxed" if tool in sandboxed else "inherit"
+        info = dict(detected[tool])
+        entry: dict[str, str] = {"mode": mode, "kind": info["kind"]}
+        if mode == "inherit":
+            if "file" in info:
+                entry["file"] = info["file"]
+            if "json_path" in info:
+                entry["json_path"] = info["json_path"]
+            if "env" in info:
+                entry["env"] = info["env"]
+        elif tool in overrides and overrides[tool]:
+            entry["file"] = str(Path(overrides[tool]).expanduser().resolve())
+        login_summary[tool] = entry
+        lines.append(f"[logins.{_toml_str(tool)}]")
+        for k, v in entry.items():
+            lines.append(f"{k} = {_toml_str(v)}")
+        lines.append("")
+
+    resolved_output.parent.mkdir(parents=True, exist_ok=True)
+    resolved_output.write_text("\n".join(lines), encoding="utf-8")
+    return {
+        "machine_path": str(resolved_output),
+        "backend": chosen_backend,
+        "rex_session": rex_session,
+        "logins": login_summary,
+    }
+
+
+def _env_lines_for_login(
+    auth_env: str, harness: str, login_cfg: dict[str, str]
+) -> list[str]:
+    """Render non-secret pointer lines in tokens.env for inherited host logins."""
+    if login_cfg.get("mode", "inherit") != "inherit":
+        file_override = login_cfg.get("file", "")
+        if file_override:
+            return [f"{auth_env}_FILE={file_override}"]
+        return [f"# Sandboxed {harness}: export {auth_env}=... or {auth_env}_FILE=..."]
+    kind = login_cfg.get("kind", "")
+    if kind == "file" and login_cfg.get("file"):
+        return [f"{auth_env}_FILE={login_cfg['file']}"]
+    if kind == "json_file" and login_cfg.get("file"):
+        out = [f"{auth_env}_FILE={login_cfg['file']}"]
+        if login_cfg.get("json_path"):
+            out.append(f"{auth_env}_JSON_PATH={login_cfg['json_path']}")
+        return out
+    if kind == "env" and login_cfg.get("env"):
+        return [f"{auth_env}_ENV={login_cfg['env']}"]
+    return []
 
 
 def build_profile_toml(
@@ -117,9 +324,14 @@ def build_profile_toml(
     state_dir: Path,
     api_port: int = 8745,
     backend: str = "",
-    rex_session: str = "Dark Factory",
+    rex_session: str = "",
     harness: str = "",
+    role_harnesses: dict[str, str] | None = None,
+    role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
+    check_argv: list[str] | None = None,
+    machine_config: dict[str, Any] | None = None,
+    sandboxed_tools: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Render a validated per-repository factory.toml string and summary metadata."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
@@ -132,23 +344,66 @@ def build_profile_toml(
         else (remote_url.strip() or default_remote_url(repo))
     )
 
+    machine = machine_config or load_machine_config()
+    sub_defaults = machine.get("subprocess", {})
+    chosen_backend = _detect_backend(backend or str(sub_defaults.get("backend", "")))
+    chosen_rex_session = rex_session or str(
+        sub_defaults.get("rex_session") or "Dark Factory"
+    )
+    rex_bin = str(sub_defaults.get("rex_binary") or shutil.which("rex") or "rex")
+    herdr_bin = str(
+        sub_defaults.get("herdr_binary") or shutil.which("herdr") or "herdr"
+    )
+
     slug = _safe_slug(repo)
     project_id = re.sub(r"[^a-z0-9-]+", "-", repo.lower()).strip("-")[:48] or "factory"
-    chosen_backend = _detect_backend(backend)
-    chosen_harness, harness_bin = _detect_harness(harness)
-    hinfo = _HARNESS_DEFAULTS[chosen_harness]
-    harness_version = _detect_version(harness_bin, str(hinfo["version_fallback"]))
     project_prefix = project_id.upper().replace("-", "_")
-    auth_env = f"{project_prefix}_{hinfo['auth_env']}"
     worker_token_env = f"{project_prefix}_WORKER_TOKEN"
+
+    default_coder = _detect_default_coder_harness(harness)
+    resolved_roles: dict[str, str] = {}
+    for role in ROLES:
+        override = (role_harnesses or {}).get(role, "")
+        norm = normalize_harness_name(override) if override else default_coder
+        if norm not in _HARNESS_DEFAULTS:
+            raise ValueError(f"unsupported harness for {role}: {norm!r}")
+        if role == "coder" and _HARNESS_DEFAULTS[norm]["read_only"]:
+            raise ValueError(f"harness {norm!r} is read-only and cannot be coder")
+        resolved_roles[role] = norm
+
+    used_harnesses = sorted(set(resolved_roles.values()))
+    harness_bins: dict[str, str] = {}
+    harness_versions: dict[str, str] = {}
+    auth_envs: dict[str, str] = {}
+    self_sandbox_bins: list[str] = []
+    for hname in used_harnesses:
+        hinfo = _HARNESS_DEFAULTS[hname]
+        hbin = _detect_harness_binary(hname)
+        harness_bins[hname] = hbin
+        harness_versions[hname] = _detect_version(hbin, str(hinfo["version_fallback"]))
+        auth_envs[hname] = f"{project_prefix}_{hinfo['auth_env']}"
+        if hinfo["self_sandbox"] and hbin not in self_sandbox_bins:
+            self_sandbox_bins.append(hbin)
 
     driver_path = Path(linux_bwrap.__file__).resolve()
     driver_sha = hashlib.sha256(driver_path.read_bytes()).hexdigest()
-    self_sandbox_bins = [harness_bin] if hinfo["self_sandbox"] else []
     writable = allowed_paths if allowed_paths else ["src", "tests"]
+    checks_cmd = check_argv if check_argv else ["pytest", "-q"]
 
-    rex_bin = shutil.which("rex") or "rex"
-    herdr_bin = shutil.which("herdr") or "herdr"
+    sandboxed_set = {normalize_harness_name(t) for t in (sandboxed_tools or [])}
+    logins: dict[str, dict[str, str]] = {}
+    for tool in TOOL_NAMES:
+        base_login = dict(
+            (machine.get("logins") or {}).get(tool) or {"mode": "inherit"}
+        )
+        if tool in sandboxed_set:
+            base_login["mode"] = "sandboxed"
+        logins[tool] = base_login
+
+    harness_bin_table = ", ".join(
+        f"{_toml_str(hname)} = {_toml_str(hbin)}"
+        for hname, hbin in harness_bins.items()
+    )
 
     lines = [
         f"# Isolated Dark Factory profile for {repo} (keep untracked outside the repo).",
@@ -199,7 +454,7 @@ def build_profile_toml(
         "",
         "[execution.subprocess.rex]",
         f"binary = {_toml_str(rex_bin)}",
-        f"session = {_toml_str(rex_session)}",
+        f"session = {_toml_str(chosen_rex_session)}",
         'server = ""',
         "autostart = true",
         "",
@@ -243,7 +498,7 @@ def build_profile_toml(
         "cpu = 2",
         "memory_mb = 4096",
         "pids = 512",
-        f"harness_binaries = {{ {chosen_harness} = {_toml_str(harness_bin)} }}",
+        f"harness_binaries = {{ {harness_bin_table} }}",
         f"self_sandbox_binaries = {_toml_list(self_sandbox_bins)}",
         f"driver_files = {{ {_toml_str(str(driver_path))} = {_toml_str(driver_sha)} }}",
         "",
@@ -254,26 +509,29 @@ def build_profile_toml(
         "",
         "[role_routes]",
     ]
-    for role in ("planner", "critic", "coder", "reviewer"):
-        lines.append(f"{role} = {_toml_str(f'{chosen_harness}-{role}')}")
+    for role in ROLES:
+        lines.append(f"{role} = {_toml_str(f'{resolved_roles[role]}-{role}')}")
     lines.append("")
 
-    for role in ("planner", "critic", "coder", "reviewer"):
+    for role in ROLES:
+        hname = resolved_roles[role]
+        hinfo = _HARNESS_DEFAULTS[hname]
+        model = (role_models or {}).get(role) or str(hinfo["model"])
         lines.extend(
             [
-                f"[routes.{chosen_harness}-{role}]",
+                f"[routes.{hname}-{role}]",
                 f"project_id = {_toml_str(project_id)}",
                 f"account_kind = {_toml_str(str(hinfo['account_kind']))}",
                 'environment = "local-bwrap"',
-                f"model = {_toml_str(str(hinfo['model']))}",
-                f"harness = {_toml_str(chosen_harness)}",
-                f"harness_version = {_toml_str(harness_version)}",
+                f"model = {_toml_str(model)}",
+                f"harness = {_toml_str(hname)}",
+                f"harness_version = {_toml_str(harness_versions[hname])}",
                 f"provider = {_toml_str(str(hinfo['provider']))}",
                 f"endpoint = {_toml_str(str(hinfo['endpoint']))}",
-                f"billing_account = {_toml_str(slug)}",
+                f"billing_account = {_toml_str(f'{slug}-{hname}')}",
                 'region = "US"',
                 'geography_evidence = "Operator-configured US workstation route."',
-                f"auth_env = {_toml_str(auth_env)}",
+                f"auth_env = {_toml_str(auth_envs[hname])}",
                 'evidence_kind = "live"',
                 f"role = {_toml_str(role)}",
                 'effort = "high"',
@@ -293,7 +551,7 @@ def build_profile_toml(
             "timeout_seconds = 30",
             "",
             "[commands.repo-check]",
-            'argv = ["pytest", "-q"]',
+            f"argv = {_toml_list(checks_cmd)}",
             "timeout_seconds = 300",
             "",
         ]
@@ -305,32 +563,43 @@ def build_profile_toml(
         "source_mode": "local" if checkout_path is not None else "remote",
         "remote": resolved_remote,
         "backend": chosen_backend,
-        "rex_session": rex_session,
-        "harness": chosen_harness,
-        "harness_binary": harness_bin,
-        "auth_env": auth_env,
+        "rex_session": chosen_rex_session,
+        "harness": resolved_roles["coder"],
+        "role_harnesses": resolved_roles,
+        "harness_binaries": harness_bins,
+        "auth_envs": auth_envs,
+        "auth_env": auth_envs[resolved_roles["coder"]],
         "worker_token_env": worker_token_env,
+        "logins": {h: logins[h] for h in used_harnesses},
+        "gh_login_mode": logins[CODE_HOST_CLI_TOOL].get("mode", "inherit"),
         "api_port": int(api_port),
     }
     return "\n".join(lines), meta
 
 
 def _write_tokens_file(
-    tokens_path: Path, worker_token_env: str, *, force: bool
+    tokens_path: Path,
+    worker_token_env: str,
+    auth_envs: dict[str, str],
+    logins: dict[str, dict[str, str]],
+    *,
+    force: bool,
 ) -> Path:
-    """Create a mode-0600 internal handshake tokens file if absent."""
+    """Create a mode-0600 local tokens + inherited host-login pointer file."""
     if tokens_path.exists() and not force:
         return tokens_path
     tokens_path.parent.mkdir(parents=True, exist_ok=True)
-    body = (
-        "# Auto-generated local Dark Factory handshake tokens (never commit).\n"
-        f"DF_OPERATOR_TOKEN={secrets.token_hex(24)}\n"
-        f"DF_CONTRIBUTOR_TOKEN={secrets.token_hex(24)}\n"
-        f"{worker_token_env}={secrets.token_hex(24)}\n"
-    )
+    lines = [
+        "# Auto-generated local Dark Factory handshake tokens & login pointers (never commit).",
+        f"DF_OPERATOR_TOKEN={secrets.token_hex(24)}",
+        f"DF_CONTRIBUTOR_TOKEN={secrets.token_hex(24)}",
+        f"{worker_token_env}={secrets.token_hex(24)}",
+    ]
+    for hname, env_name in sorted(auth_envs.items()):
+        lines.extend(_env_lines_for_login(env_name, hname, logins.get(hname, {})))
     fd = os.open(tokens_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fp:
-        fp.write(body)
+        fp.write("\n".join(lines) + "\n")
     os.chmod(tokens_path, 0o600)
     return tokens_path
 
@@ -342,14 +611,58 @@ def init_profile(
     remote_url: str = "",
     output_path: Path | None = None,
     state_dir: Path | None = None,
+    machine_path: Path | None = None,
     api_port: int = 8745,
     backend: str = "",
-    rex_session: str = "Dark Factory",
+    rex_session: str = "",
     harness: str = "",
+    role_harnesses: dict[str, str] | None = None,
+    role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
+    check_argv: list[str] | None = None,
+    sandboxed_tools: list[str] | None = None,
+    interactive: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Write an isolated factory.toml + mode-0600 tokens.env with strong defaults."""
+    """Write an isolated factory.toml + mode-0600 tokens.env using machine defaults."""
+    machine = load_machine_config(machine_path)
+    role_h = dict(role_harnesses or {})
+    role_m = dict(role_models or {})
+    sandboxed = list(sandboxed_tools or [])
+
+    if interactive:
+        sub = machine.get("subprocess", {})
+        cur_backend = backend or str(sub.get("backend") or "rex")
+        ans = input(f"Subprocess backend [rex/herdr/direct] ({cur_backend}): ").strip()
+        if ans in {"rex", "herdr", "direct"}:
+            backend = ans
+        if (backend or cur_backend) == "rex":
+            cur_sess = rex_session or str(sub.get("rex_session") or "Dark Factory")
+            sess = input(f"Rex session label ({cur_sess}): ").strip()
+            if sess:
+                rex_session = sess
+        coder_default = _detect_default_coder_harness(harness)
+        coder_h = input(
+            f"Coder harness [codex/agy/pi] ({role_h.get('coder', coder_default)}): "
+        ).strip()
+        if coder_h:
+            role_h["coder"] = coder_h
+        coder_m = input(
+            f"Coder model ({role_m.get('coder', _HARNESS_DEFAULTS[normalize_harness_name(role_h.get('coder', coder_default))]['model'])}): "
+        ).strip()
+        if coder_m:
+            role_m["coder"] = coder_m
+        rev_h = input(
+            f"Reviewer harness [claude-code/codex/agy/pi] ({role_h.get('reviewer', role_h.get('coder', coder_default))}): "
+        ).strip()
+        if rev_h:
+            role_h["reviewer"] = rev_h
+        sb = input(
+            "Tools to sandbox instead of inheriting machine login (comma-separated, blank=inherit all): "
+        ).strip()
+        if sb:
+            sandboxed.extend(part.strip() for part in sb.split(",") if part.strip())
+
     slug = _safe_slug(repo)
     repo_name = repo.split("/", 1)[1] if "/" in repo else slug
     resolved_checkout = (
@@ -380,13 +693,20 @@ def init_profile(
         backend=backend,
         rex_session=rex_session,
         harness=harness,
+        role_harnesses=role_h or None,
+        role_models=role_m or None,
         allowed_paths=allowed_paths,
+        check_argv=check_argv,
+        machine_config=machine,
+        sandboxed_tools=sandboxed or None,
     )
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(content, encoding="utf-8")
     tokens_path = _write_tokens_file(
         resolved_output.parent / "tokens.env",
         str(meta["worker_token_env"]),
+        meta["auth_envs"],
+        meta["logins"],
         force=force,
     )
 

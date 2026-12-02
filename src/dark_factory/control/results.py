@@ -481,20 +481,29 @@ class ResultsMixin(ControllerCore):
                 if correctness_failure:
                     if not self._activate_repair(root["id"], job, attempt_id):
                         self._fail_root(root["id"], reason)
-                elif (
-                    not cancelled
-                    and not settled_by_policy
-                    and is_interruption(cause, timed_out, result.get("failure_kind"))
+                elif cancelled:
+                    self.store.execute(
+                        "UPDATE work_items SET status='cancelled',presentation_stage='Review' WHERE id=?",
+                        (root["id"],),
+                    )
+                    self._packet(root["id"], reason)
+                elif not settled_by_policy and is_interruption(
+                    cause, timed_out, result.get("failure_kind")
                 ):
                     # Not judged, just stopped: continue or ask instead of failing the work.
                     self._record_interruption(root, job, attempt_id, cause, timed_out)
                 else:
                     self._fail_root(root["id"], reason)
-                if cancelled:
-                    self.store.execute(
-                        "UPDATE work_items SET status='cancelled' WHERE id=?",
-                        (root["id"],),
-                    )
+        if not ok:
+            # Unbind unresolved task instructions from the ended attempt so resumed
+            # attempts receive them and accept() is never permanently blocked.
+            self.store.execute(
+                "UPDATE task_instructions SET attempt_id=NULL,"
+                "state=CASE WHEN state='delivered' THEN 'queued' ELSE state END "
+                "WHERE attempt_id=? AND state<>'resolved'",
+                (attempt_id,),
+            )
+        self.store.execute("DELETE FROM ops WHERE key=?", (f"intervene:{attempt_id}",))
         self.store.audit(
             attempt["worker_id"],
             "attempt.finish",
@@ -542,6 +551,8 @@ class ResultsMixin(ControllerCore):
 
     def _settle_policy_unavailable(self, attempt, job, root, cost_cents, exc):
         """Minimal settlement that needs no policy: fail the step and the root."""
+        from dark_factory.models import sql_set
+
         reason = f"policy_unavailable: {str(exc)[:300]}"
         self.store.execute(
             "UPDATE attempts SET status='failed',ended_at=?,cost_cents=?,error=? WHERE id=?",
@@ -551,12 +562,33 @@ class ResultsMixin(ControllerCore):
             "UPDATE jobs SET status='failed',worker_id=NULL,lease_until=NULL WHERE id=?",
             (job["id"],),
         )
-        reservation = json.loads(job["spec_json"])["budget_cents"]
         self.store.execute(
-            "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0),"
-            "spent_cents=spent_cents+?,status='failed',presentation_stage='Review' WHERE id=?",
-            (reservation, cost_cents, root["id"]),
+            "UPDATE task_instructions SET attempt_id=NULL,"
+            "state=CASE WHEN state='delivered' THEN 'queued' ELSE state END "
+            "WHERE attempt_id=? AND state<>'resolved'",
+            (attempt["id"],),
         )
+        self.store.execute(
+            "DELETE FROM ops WHERE key=?", (f"intervene:{attempt['id']}",)
+        )
+        spec = json.loads(job["spec_json"])
+        reservation = spec["budget_cents"]
+        remediation_pass_id = spec.get("remediation_pass_id")
+        if remediation_pass_id:
+            self.store.execute(
+                "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0),"
+                "spent_cents=spent_cents+? WHERE id=?",
+                (reservation, cost_cents, root["id"]),
+            )
+            self._fail_remediation_pass(
+                root["id"], remediation_pass_id, reason, failed_job_id=job["id"]
+            )
+        else:
+            self.store.execute(
+                "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0),"
+                "spent_cents=spent_cents+?,status='failed',presentation_stage='Review' WHERE id=?",
+                (reservation, cost_cents, root["id"]),
+            )
         route = json.loads(attempt["inputs_json"] or "{}").get("route")
         self.store.execute(
             "INSERT INTO costs(id,root_id,attempt_id,source,amount_cents,currency,status,created_at)"
@@ -572,8 +604,16 @@ class ResultsMixin(ControllerCore):
                 now_iso(),
             ),
         )
+        still_busy = (
+            1
+            if self.store.one(
+                f"SELECT 1 FROM attempts WHERE worker_id=? AND status IN {sql_set(ACTIVE_ATTEMPT)} LIMIT 1",
+                (attempt["worker_id"],),
+            )
+            else 0
+        )
         self.store.execute(
-            "UPDATE workers SET busy=0 WHERE id=?", (attempt["worker_id"],)
+            "UPDATE workers SET busy=? WHERE id=?", (still_busy, attempt["worker_id"])
         )
         self.store.audit(
             attempt["worker_id"],

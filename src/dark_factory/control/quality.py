@@ -86,6 +86,13 @@ class QualityMixin(ControllerCore):
             (now_iso(),),
         )
 
+    def _fail_quality_run(self, run_id, exc):
+        self.store.execute(
+            "UPDATE quality_runs SET status='failed',ended_at=?,error=? "
+            "WHERE id=? AND status='running'",
+            (now_iso(), str(exc)[:500], run_id),
+        )
+
     def _quality_evidence(self, repo):
         evidence = []
         available = set()
@@ -453,6 +460,17 @@ class QualityMixin(ControllerCore):
         if called is None:
             return {"repo": repo, "kind": "observer", "state": "already_running"}
         run_id, output, model, cost = called
+        try:
+            return self._finish_quality_observe(
+                repo, actor, run_id, state, output, model, cost, inaccessible, existing
+            )
+        except Exception as exc:
+            self._fail_quality_run(run_id, exc)
+            raise
+
+    def _finish_quality_observe(
+        self, repo, actor, run_id, state, output, model, cost, inaccessible, existing
+    ):
         sent = state["evidence"]
         known = {item["id"]: item for item in sent}
         added = duplicates = 0
@@ -607,6 +625,17 @@ class QualityMixin(ControllerCore):
         if called is None:
             return {"repo": repo, "kind": "patterns", "state": "already_running"}
         run_id, output, model, cost = called
+        try:
+            return self._finish_quality_patterns(
+                repo, actor, run_id, observations, omitted, output, model, cost
+            )
+        except Exception as exc:
+            self._fail_quality_run(run_id, exc)
+            raise
+
+    def _finish_quality_patterns(
+        self, repo, actor, run_id, observations, omitted, output, model, cost
+    ):
         by_id = {row["id"]: row for row in observations}
         added = duplicates = 0
         for item in output.get("patterns", []):

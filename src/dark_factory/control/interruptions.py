@@ -295,7 +295,11 @@ class InterruptionMixin(ControllerCore):
                 "UPDATE jobs SET status='ready' WHERE id=?", (job["id"],)
             )
             self.store.execute(
-                "UPDATE work_items SET status='running' WHERE id=?", (root["id"],)
+                "UPDATE work_items SET status=? WHERE id=?",
+                (
+                    "planning" if job["kind"] in {"plan", "critique"} else "running",
+                    root["id"],
+                ),
             )
         else:
             self._close_interruption(row["id"], "asked", actor, verdict)
@@ -400,7 +404,7 @@ class InterruptionMixin(ControllerCore):
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
         if not root:
             raise ControllerError("work item not found")
-        if root["status"] in {"accepted", "rejected", "cancelled"}:
+        if root["status"] in {"accepted", "failed", "rejected", "cancelled"}:
             raise ControllerError(
                 f"cannot intervene on terminal work item ({root['status']})"
             )

@@ -42,7 +42,8 @@ class AttemptRecords:
 
     def mark_running(self, attempt_id):
         self.store.execute(
-            "UPDATE attempts SET status='running' WHERE id=?", (attempt_id,)
+            "UPDATE attempts SET status='running' WHERE id=? AND status IN ('leased','running')",
+            (attempt_id,),
         )
 
     def set_lease(self, job_id, until):

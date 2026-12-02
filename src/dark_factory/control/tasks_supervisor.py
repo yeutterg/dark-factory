@@ -310,8 +310,16 @@ class TaskSupervisorMixin(TaskMixin):
         )
         if previous and previous["status"] == "applied":
             return {"status": "applied", "pending": len(pending), "cached": True}
+        if previous and previous["status"] == "pending":
+            return {"status": "pending", "pending": len(pending), "in_flight": True}
         call_id = previous["id"] if previous else new_id("sup")
         with self.store.transaction():
+            live = self.store.one(
+                "SELECT status FROM supervisor_calls WHERE root_id=? AND input_digest=?",
+                (wid, input_digest),
+            )
+            if live and live["status"] == "pending":
+                return {"status": "pending", "pending": len(pending), "in_flight": True}
             self.store.execute(
                 "UPDATE work_items SET reserved_cents=reserved_cents+? WHERE id=?",
                 (reservation, wid),

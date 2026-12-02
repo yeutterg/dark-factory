@@ -753,7 +753,8 @@ class Worker:
                         for t in self.store.query(
                             """SELECT id,title,state FROM tasks
                             WHERE root_id=? AND plan_version=? AND owner_kind='agent'
-                              AND required=1 AND state NOT IN ('done','cancelled','superseded')
+                              AND required=1 AND superseded_by IS NULL
+                              AND state NOT IN ('done','reported_done','cancelled')
                             ORDER BY priority,rowid""",
                             (work_row["id"], work_row["plan_version"]),
                         )

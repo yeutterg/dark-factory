@@ -82,24 +82,52 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write the pipeline skeleton and agent instructions into a repository",
     )
     p_init.add_argument("repository", type=Path)
+    p_init_machine = sub.add_parser(
+        "init-machine",
+        help="Configure machine-level defaults (inherits host logins by default; optional per-tool sandboxing)",
+    )
+    p_init_machine.add_argument("--output", type=Path, default=None)
+    p_init_machine.add_argument(
+        "--backend", choices=["rex", "herdr", "direct"], default=""
+    )
+    p_init_machine.add_argument("--rex-session", default="Dark Factory")
+    p_init_machine.add_argument(
+        "--sandboxed",
+        action="append",
+        default=[],
+        help="Tool(s) to use sandboxed credentials instead of inheriting host login (gh, codex, claude-code, agy, pi)",
+    )
+    p_init_machine.add_argument("--interactive", action="store_true")
+    p_init_machine.add_argument("--force", action="store_true")
     p_init_profile = sub.add_parser(
         "init-profile",
-        help="Generate an isolated per-repo factory.toml with strong Rex/completion-review defaults",
+        help="Generate an isolated per-repo factory.toml using machine defaults (MCP setup wizard)",
     )
     p_init_profile.add_argument("repo", help="Target repository in owner/name format")
     p_init_profile.add_argument("--checkout", type=Path, default=None)
     p_init_profile.add_argument("--remote", default="")
     p_init_profile.add_argument("--output", type=Path, default=None)
     p_init_profile.add_argument("--state-dir", type=Path, default=None)
+    p_init_profile.add_argument("--machine", type=Path, default=None)
     p_init_profile.add_argument("--port", type=int, default=8745)
     p_init_profile.add_argument(
         "--backend", choices=["rex", "herdr", "direct"], default=""
     )
-    p_init_profile.add_argument("--rex-session", default="Dark Factory")
+    p_init_profile.add_argument("--rex-session", default="")
     p_init_profile.add_argument(
-        "--harness", choices=["codex", "claude", "agy", "pi"], default=""
+        "--harness", choices=["codex", "claude", "claude-code", "agy", "pi"], default=""
     )
+    p_init_profile.add_argument("--planner-harness", default="")
+    p_init_profile.add_argument("--critic-harness", default="")
+    p_init_profile.add_argument("--coder-harness", default="")
+    p_init_profile.add_argument("--reviewer-harness", default="")
+    p_init_profile.add_argument("--planner-model", default="")
+    p_init_profile.add_argument("--critic-model", default="")
+    p_init_profile.add_argument("--coder-model", default="")
+    p_init_profile.add_argument("--reviewer-model", default="")
+    p_init_profile.add_argument("--sandboxed", action="append", default=[])
     p_init_profile.add_argument("--allow-path", action="append", default=[])
+    p_init_profile.add_argument("--interactive", action="store_true")
     p_init_profile.add_argument("--force", action="store_true")
     p_mcp = sub.add_parser("mcp", help="Run the contributor-scoped stdio MCP server")
     p_mcp.add_argument("--actor", default="mcp")
@@ -421,7 +449,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
-    if getattr(args, "config", None) and args.cmd not in {"mcp", "init-profile"}:
+    if getattr(args, "config", None) and args.cmd not in {
+        "mcp",
+        "init-profile",
+        "init-machine",
+    }:
         from dark_factory.config import load_sibling_tokens
 
         load_sibling_tokens(args.config)
@@ -464,20 +496,48 @@ def _dispatch(args: argparse.Namespace) -> int:
 
         print(json.dumps({"written": init_repository(args.repository)}, indent=2))
         return 0
+    if args.cmd == "init-machine":
+        from dark_factory.profile_init import init_machine
+
+        result = init_machine(
+            output_path=args.output,
+            backend=args.backend,
+            rex_session=args.rex_session,
+            sandboxed_tools=args.sandboxed or None,
+            interactive=args.interactive,
+            force=args.force,
+        )
+        print(json.dumps(result, indent=2))
+        return 0
     if args.cmd == "init-profile":
         from dark_factory.profile_init import init_profile
 
+        role_h = {
+            r: getattr(args, f"{r}_harness")
+            for r in ("planner", "critic", "coder", "reviewer")
+            if getattr(args, f"{r}_harness")
+        }
+        role_m = {
+            r: getattr(args, f"{r}_model")
+            for r in ("planner", "critic", "coder", "reviewer")
+            if getattr(args, f"{r}_model")
+        }
         result = init_profile(
             args.repo,
             checkout_path=args.checkout,
             remote_url=args.remote,
             output_path=args.output,
             state_dir=args.state_dir,
+            machine_path=args.machine,
             api_port=args.port,
             backend=args.backend,
             rex_session=args.rex_session,
             harness=args.harness,
+            role_harnesses=role_h or None,
+            role_models=role_m or None,
             allowed_paths=args.allow_path or None,
+            sandboxed_tools=args.sandboxed or None,
+            interactive=args.interactive,
             force=args.force,
         )
         print(json.dumps(result, indent=2))

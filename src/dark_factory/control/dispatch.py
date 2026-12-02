@@ -390,8 +390,8 @@ class DispatchMixin(ControllerCore):
                 if pending_interventions:
                     inputs["interventions"] = pending_interventions
                     self.store.execute(
-                        "UPDATE attempt_interventions SET status='delivered',delivered_at=? WHERE job_id=? AND status='pending'",
-                        (now_iso(), job["id"]),
+                        "UPDATE attempt_interventions SET status='delivered',attempt_id=?,delivered_at=? WHERE job_id=? AND status='pending'",
+                        (attempt, now_iso(), job["id"]),
                     )
                 self.store.execute(
                     "UPDATE jobs SET status='leased',worker_id=?,lease_until=? WHERE id=?",
@@ -405,10 +405,14 @@ class DispatchMixin(ControllerCore):
                         job["id"],
                     ),
                 )
+                next_root_status = (
+                    "planning" if job["kind"] in {"plan", "critique"} else "running"
+                )
                 self.store.execute(
-                    "UPDATE work_items SET reserved_cents=reserved_cents+?,status='running',presentation_stage=? WHERE id=?",
+                    "UPDATE work_items SET reserved_cents=reserved_cents+?,status=?,presentation_stage=? WHERE id=?",
                     (
                         need,
+                        next_root_status,
                         "Plan"
                         if job["kind"] in {"plan", "critique"}
                         else "Build"
@@ -493,7 +497,43 @@ class DispatchMixin(ControllerCore):
             "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0) WHERE id=?",
             (reservation, job["work_item_id"]),
         )
-        self.store.execute("UPDATE workers SET busy=0 WHERE id=?", (worker_id,))
+        still_busy = (
+            1
+            if self.store.one(
+                f"SELECT 1 FROM attempts WHERE worker_id=? AND status IN {sql_set(ACTIVE_ATTEMPT)} LIMIT 1",
+                (worker_id,),
+            )
+            else 0
+        )
+        self.store.execute(
+            "UPDATE workers SET busy=? WHERE id=?", (still_busy, worker_id)
+        )
+        # Roll back claim-time mutations so an unstarted claim never loses inputs.
+        claim_inputs = json.loads(attempt["inputs_json"] or "{}")
+        ext_in = claim_inputs.get("external") or {}
+        if isinstance(ext_in, dict):
+            sub = ext_in.get("submission") or {}
+            if isinstance(sub, dict) and sub.get("seq") is not None:
+                self.store.execute(
+                    "UPDATE external_submissions SET consumed=0 WHERE root_id=? AND seq=? AND consumed=1",
+                    (job["work_item_id"], sub["seq"]),
+                )
+            if ext_in.get("proposal_json"):
+                self.store.execute(
+                    "UPDATE external_work SET proposal_json=COALESCE(proposal_json, ?) WHERE root_id=?",
+                    (ext_in["proposal_json"], job["work_item_id"]),
+                )
+        self.store.execute(
+            "UPDATE attempt_interventions SET status='pending',attempt_id=NULL,delivered_at=NULL "
+            "WHERE attempt_id=? AND status='delivered'",
+            (attempt_id,),
+        )
+        self.store.execute(
+            "UPDATE task_instructions SET attempt_id=NULL,"
+            "state=CASE WHEN state='delivered' THEN 'queued' ELSE state END "
+            "WHERE attempt_id=? AND state<>'resolved'",
+            (attempt_id,),
+        )
         # An unstarted claim never used the saved work it was given; the next
         # claim of this step must still find it.
         self.store.execute(
@@ -637,6 +677,22 @@ class DispatchMixin(ControllerCore):
             self.store.execute(
                 "UPDATE jobs SET status='cancelling' WHERE id=?", (other["job_id"],)
             )
+        # Cancel sibling non-active jobs, close open interruptions, and cancel active remediation passes.
+        self.store.execute(
+            "UPDATE jobs SET status='cancelled' WHERE work_item_id=? "
+            "AND status IN ('ready','blocked','interrupted','standby')",
+            (job["work_item_id"],),
+        )
+        self.store.execute(
+            "UPDATE interruptions SET outcome='superseded',actor=?,decided_at=? "
+            "WHERE root_id=? AND outcome IN ('pending','asked')",
+            (actor, now_iso(), job["work_item_id"]),
+        )
+        self.store.execute(
+            "UPDATE remediation_passes SET status='cancelled',failure='cancelled',completed_at=? "
+            "WHERE root_id=? AND status IN ('pending','verifying')",
+            (now_iso(), job["work_item_id"]),
+        )
         self.store.execute(
             "UPDATE work_items SET status='cancelled' WHERE id=?",
             (job["work_item_id"],),

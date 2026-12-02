@@ -236,14 +236,10 @@ class CompletenessMixin(ControllerCore):
             cost = cost or budget
             response = {"error": str(exc)[:500]}
         with self.store.transaction():
-            self.store.execute(
-                "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0),"
-                "spent_cents=spent_cents+? WHERE id=?",
-                (budget, cost, root["id"]),
-            )
-            self.store.execute(
+            settled = self.store.execute(
                 """UPDATE completeness_assessments SET status=?,response_json=?,agent=?,
-                model=?,reserved_cents=0,cost_cents=?,settled_at=? WHERE id=?""",
+                model=?,reserved_cents=0,cost_cents=?,settled_at=?
+                WHERE id=? AND status='pending'""",
                 (
                     final_status,
                     json.dumps(response),
@@ -253,6 +249,13 @@ class CompletenessMixin(ControllerCore):
                     now_iso(),
                     assessment_id,
                 ),
+            )
+            if settled.rowcount != 1:
+                return
+            self.store.execute(
+                "UPDATE work_items SET reserved_cents=MAX(reserved_cents-?,0),"
+                "spent_cents=spent_cents+? WHERE id=?",
+                (budget, cost, root["id"]),
             )
             if cost:
                 self.store.execute(

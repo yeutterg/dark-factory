@@ -14,20 +14,28 @@ Use this skill when onboarding a repository to Dark Factory, connecting it via s
 - **No manual checkout required:** By default `init-profile` configures `remote = "https://github.com/<owner>/<repo>.git"` so Dark Factory manages its own bare mirror and isolated per-attempt worktrees automatically.
 - **Self-improvement stays repo-scoped:** Keep `[improvement]` scoped to `repository = "<owner>/<repo>"` (`quality_observer` writes local meta-observations under `state_dir/quality/<repo>/` only, never into the target repo).
 
-## 2. Fast Setup with Strong Defaults (Zero Manual Clone, Auto Internal Tokens)
+## 2. Fast Setup with Strong Defaults (Inherit Host Logins + Per-Repo Wizard)
 
-1. **Generate an isolated profile + auto-generated `0600` internal `tokens.env`:**
+1. **One-time machine setup (inherits host `gh`, `codex`, `claude-code`, `agy`, `pi` logins by default):**
+   ```bash
+   dark-factory init-machine
+   # Optional: isolate specific tools instead of inheriting host logins
+   dark-factory init-machine --sandboxed claude-code --sandboxed gh
+   ```
+   This saves `~/.config/dark-factory/machine.toml` with live file/env pointers (never copying secret material into config).
+2. **Generate an isolated per-repo profile + auto-generated `0600` `tokens.env`:**
    ```bash
    dark-factory init-profile <owner>/<repo>
+   # Or run the interactive wizard / customize per-role models & login overrides:
+   dark-factory init-profile <owner>/<repo> --interactive
+   dark-factory init-profile <owner>/<repo> \
+     --planner-harness claude-code --critic-harness claude-code --reviewer-harness claude-code \
+     --coder-harness codex --coder-model gpt-5.6-sol
    ```
-   This configures `remote = "https://github.com/<owner>/<repo>.git"`, pins `linux_bwrap.py` SHA-256, enables `rex` (`session = "Dark Factory"`, `autostart = true`, `scope = "attempts"`) and token-light `[completion_review]`, auto-generates `DF_OPERATOR_TOKEN` / `DF_CONTRIBUTOR_TOKEN` / `<PROJECT>_WORKER_TOKEN` into `~/.config/dark-factory/<slug>/tokens.env`, and prints the exact `mcpServers` JSON snippet (with no manual token copy needed).
-2. **Export only external credentials (`GH_TOKEN` scoped to `<owner>/<repo>` + your harness auth) & verify:**
+   This inherits machine login defaults (with per-repo `--sandboxed <tool>` / `--inherit <tool>` overrides), configures `remote = "https://github.com/<owner>/<repo>.git"`, pins `linux_bwrap.py` SHA-256, enables `rex` (`session = "Dark Factory"`, `autostart = true`, `scope = "attempts"`) and token-light `[completion_review]`, writes `~/.config/dark-factory/<slug>/tokens.env` (mode `0600`), and prints the exact `mcpServers` JSON snippet.
+3. **Verify & start controller + worker (spawns windows in your Rex client):**
    ```bash
-   export GH_TOKEN="github_pat_..."
    dark-factory --config ~/.config/dark-factory/<slug>/factory.toml preflight
-   ```
-3. **Start controller + worker (spawns windows in your Rex client):**
-   ```bash
    dark-factory --config ~/.config/dark-factory/<slug>/factory.toml serve --worker
    ```
 4. **Use the self-guiding MCP loop (`dark-factory --config ... mcp`):**

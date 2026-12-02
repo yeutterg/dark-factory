@@ -228,7 +228,7 @@ class ExternalWorkMixin(ControllerCore):
         """A worktree the factory owns, at the approved base. Edit only there."""
         ext = self._owned(wid, actor)
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
-        if root["status"] not in {"approved", "running"}:
+        if root["status"] not in {"approved", "running"} or not root["approved_digest"]:
             raise ControllerError(
                 "no worktree until a person approves the plan "
                 f"(status: {root['status']})"
@@ -259,7 +259,7 @@ class ExternalWorkMixin(ControllerCore):
         the agent or anyone, cannot change what the factory builds and reviews."""
         self._owned(wid, actor)
         root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
-        if root["status"] not in {"approved", "running"}:
+        if root["status"] not in {"approved", "running"} or not root["approved_digest"]:
             raise ControllerError(
                 f"nothing to submit to (status: {root['status']}); get the plan approved"
             )
@@ -379,6 +379,8 @@ class ExternalWorkMixin(ControllerCore):
         awaiting_submission = bool(
             ext
             and mode == "external"
+            and root["approved_digest"]
+            and root["status"] in {"approved", "running"}
             and not self.store.one(
                 "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0",
                 (wid,),
@@ -1232,10 +1234,11 @@ class ExternalWorkMixin(ControllerCore):
         days = self.cfg.disk["keep_finished_days"]
         recovery = self.cfg.state_dir / RECOVERY_DIR
         if recovery.is_dir():
-            for patch in recovery.glob("*.patch"):
-                if time.time() - patch.stat().st_mtime > days * 86400:
-                    freed += patch.stat().st_size
-                    patch.unlink()
+            for pattern in ("*.patch", "*.tar.gz"):
+                for item in recovery.glob(pattern):
+                    if time.time() - item.stat().st_mtime > days * 86400:
+                        freed += item.stat().st_size
+                        item.unlink()
         return freed
 
     def _save_unconsumed(self, directory):

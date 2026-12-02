@@ -16,10 +16,20 @@ from urllib.parse import quote
 from dark_factory.contracts import ContractError, validate_request
 from dark_factory.runner import CommandRunner
 
+CODE_HOST_CLI_TOOL = "gh"
+
 
 def default_remote_url(repo: str) -> str:
     """Default HTTPS clone URL for a GitHub repository in owner/name form."""
     return f"https://github.com/{repo}.git"
+
+
+def detect_cli_login() -> dict[str, str]:
+    """Detect whether the GitHub CLI binary is present on this host."""
+    return {
+        "kind": "gh-cli",
+        "detected": "true" if shutil.which(CODE_HOST_CLI_TOOL) else "false",
+    }
 
 
 def api(path, method="GET", payload=None):

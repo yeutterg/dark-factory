@@ -59,34 +59,43 @@ def run(controller, suite: str) -> dict:
         (run_id, suite, None, "running", now_iso()),
     )
     outcomes = []
-    for path in sorted(root.glob("*.yaml")):
-        case = yaml.safe_load(path.read_text())
-        truth = bool(case.get("ground_truth", {}).get("should_block"))
-        review = case.get("review", {})
-        # Captured cases retain the historical independent verdict. Hand-authored
-        # golden cases can provide observed.should_block after an external eval run.
-        observed = case.get("observed", {}).get("should_block")
-        blocked = bool(observed if observed is not None else not review.get("ok", True))
-        rules = sorted(
-            str(finding["rule_id"])
-            for finding in review.get("findings", [])
-            if isinstance(finding, dict) and finding.get("rule_id")
-        )
+    try:
+        for path in sorted(root.glob("*.yaml")):
+            case = yaml.safe_load(path.read_text())
+            truth = bool(case.get("ground_truth", {}).get("should_block"))
+            review = case.get("review", {})
+            # Captured cases retain the historical independent verdict. Hand-authored
+            # golden cases can provide observed.should_block after an external eval run.
+            observed = case.get("observed", {}).get("should_block")
+            blocked = bool(
+                observed if observed is not None else not review.get("ok", True)
+            )
+            rules = sorted(
+                str(finding["rule_id"])
+                for finding in review.get("findings", [])
+                if isinstance(finding, dict) and finding.get("rule_id")
+            )
+            controller.store.execute(
+                """INSERT INTO eval_case_results
+                (run_id,case_id,status,should_block,blocked,rules_json,detail_json)
+                VALUES (?,?,?,?,?,?,?)""",
+                (
+                    run_id,
+                    str(case.get("id") or path.stem),
+                    "passed" if blocked == truth else "failed",
+                    int(truth),
+                    int(blocked),
+                    json.dumps(rules),
+                    json.dumps({"path": str(path)}),
+                ),
+            )
+            outcomes.append((truth, blocked))
+    except Exception as exc:
         controller.store.execute(
-            """INSERT INTO eval_case_results
-            (run_id,case_id,status,should_block,blocked,rules_json,detail_json)
-            VALUES (?,?,?,?,?,?,?)""",
-            (
-                run_id,
-                str(case.get("id") or path.stem),
-                "passed" if blocked == truth else "failed",
-                int(truth),
-                int(blocked),
-                json.dumps(rules),
-                json.dumps({"path": str(path)}),
-            ),
+            "UPDATE eval_runs SET status='failed',ended_at=?,report_json=? WHERE id=?",
+            (now_iso(), json.dumps({"error": str(exc)[:500]}), run_id),
         )
-        outcomes.append((truth, blocked))
+        raise
     tp = sum(truth and blocked for truth, blocked in outcomes)
     fp = sum(not truth and blocked for truth, blocked in outcomes)
     fn = sum(truth and not blocked for truth, blocked in outcomes)

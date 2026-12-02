@@ -406,7 +406,7 @@ class PlanningMixin(ControllerCore):
             ).isoformat(),
         }
         self.store.execute(
-            "UPDATE jobs SET status='superseded' WHERE work_item_id=? AND status IN ('blocked','ready','queued')",
+            "UPDATE jobs SET status='superseded' WHERE work_item_id=? AND status IN ('blocked','ready','standby','interrupted')",
             (work_item_id,),
         )
         for index, spec in enumerate(graph.jobs):

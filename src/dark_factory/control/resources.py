@@ -209,6 +209,12 @@ class ResourcesMixin(ControllerCore):
                 elif time.time() - entry.stat().st_mtime < 3600:
                     continue  # Too new to be sure it is orphaned.
                 remove(area, entry)
+                if area == "workspaces" and attempt is not None:
+                    self.store.execute(
+                        "UPDATE attempts SET cleanup_status='cleaned' "
+                        "WHERE id=? AND COALESCE(cleanup_status,'')<>'archive_pruned'",
+                        (attempt["id"],),
+                    )
 
         inputs = state / "inputs"
         if inputs.is_dir():
@@ -261,6 +267,22 @@ class ResourcesMixin(ControllerCore):
         leftover = self.sweep_external_worktrees()
         if leftover:
             freed["external"] = leftover
+        # Sweep crashed/abandoned temporary release build directories for terminal/missing releases.
+        releases_dir = state / "releases"
+        if releases_dir.is_dir():
+            for entry in sorted(releases_dir.iterdir()):
+                rel = self.store.one(
+                    "SELECT status FROM releases WHERE id=?", (entry.name,)
+                )
+                if rel is not None and rel["status"] not in {
+                    "released",
+                    "failed",
+                    "cancelled",
+                }:
+                    continue
+                if rel is None and time.time() - entry.stat().st_mtime < 3600:
+                    continue
+                remove("releases", entry)
         total = sum(freed.values())
         if total:
             self.store.audit(

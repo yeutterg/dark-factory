@@ -323,7 +323,7 @@ def evaluate_completion(
                 reason=f"agent blocked ({status.kind or 'attention'}): {status.message or 'operator input required'}",
             )
         explicitly_blocked = [
-            t for t in unfinished_tasks if t.get("state") == "blocked"
+            t for t in unfinished_tasks if t.get("state") in {"waiting", "blocked"}
         ]
         if explicitly_blocked:
             missing = [

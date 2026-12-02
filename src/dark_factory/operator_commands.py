@@ -484,6 +484,7 @@ LOCAL_ONLY = frozenset(
         "definition-validate",  # Reads an inert definition tree without state.
         "pipeline-validate",  # Reads a repository's pipeline from git without state.
         "init-repo",  # Writes files into a local repository.
+        "init-machine",  # Writes machine-level defaults and login inheritance modes.
         "init-profile",  # Writes an isolated local factory.toml profile.
         "improve",  # Reads local evidence; performs no external action.
         "eval-capture",  # Exports a local verified history fixture.
