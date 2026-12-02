@@ -60,6 +60,23 @@ def parse_remediator(output: str, expected_thread_ids: set[str]) -> list[dict]:
     return clean
 
 
+class BlockingQuestionError(ValueError):
+    """Raised when a planner emits one or more blocking operator questions."""
+
+    def __init__(self, questions: list[dict], parsed: dict) -> None:
+        self.questions = questions
+        self.parsed = parsed
+        summary = "; ".join(
+            str(q.get("question") or "").strip() for q in questions if q.get("question")
+        )[:500]
+        detail = (
+            f"blocking question requires operator decision and replan: {summary}"
+            if summary
+            else "blocking question requires operator decision and replan"
+        )
+        super().__init__(detail)
+
+
 def parse_role(kind, output, snapshot, proposal=None):
     parsed = json.loads(strip_json_fences(output))
     if not isinstance(parsed, dict):
@@ -116,6 +133,7 @@ def parse_role(kind, output, snapshot, proposal=None):
                 or not set(task["checks"]).issubset(snapshot["source"]["checks"])
             ):
                 raise ValueError("each task needs configured meaningful checks")
+        blocking_questions = []
         for item in parsed.get("needs_input", []):
             if not all(
                 key in item
@@ -125,9 +143,9 @@ def parse_role(kind, output, snapshot, proposal=None):
                     "questions need recommendation, consequence and blocking status"
                 )
             if item["blocking"]:
-                raise ValueError(
-                    "blocking question requires operator decision and replan"
-                )
+                blocking_questions.append(item)
+        if blocking_questions:
+            raise BlockingQuestionError(blocking_questions, parsed)
     else:
         if (
             type(parsed.get("passed")) is not bool

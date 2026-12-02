@@ -68,7 +68,7 @@ def categorize(error: str, timed_out: bool) -> str:
         return "intervention"
     if text.startswith("completion review:"):
         return "completion_continuation"
-    if text.startswith("agent needs attention:"):
+    if text.startswith("agent needs attention:") or "blocking question" in text.lower():
         return "needs_attention"
     if text.startswith("worker interrupted"):
         return "worker_lost"

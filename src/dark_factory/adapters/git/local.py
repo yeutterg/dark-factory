@@ -6,6 +6,7 @@ import functools
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -77,17 +78,45 @@ def pin(source: Path, revision: str) -> str:
 
 def clone(source: Path, destination: Path, commit: str) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    git(
-        destination.parent,
-        "clone",
-        "--no-local",
-        "--no-checkout",
-        "--",
-        str(source),
-        str(destination),
-    )
-    git(destination, "checkout", "--detach", commit)
-    git(destination, "remote", "remove", "origin")
+    # Only shallow-fetch from a full-history mirror/checkout. If `source` is
+    # already shallow (e.g. an archived candidate workspace with base -> candidate
+    # commits), preserve its shallow chain so `capture(..., base)` can still diff
+    # against `base`.
+    source_is_shallow = (source / ".git" / "shallow").exists() or (
+        source / "shallow"
+    ).exists()
+    shallow_ok = False
+    if not source_is_shallow:
+        destination.mkdir(parents=True, exist_ok=True)
+        try:
+            git(destination, "init", "--quiet")
+            git(
+                destination,
+                "fetch",
+                "--no-tags",
+                "--depth",
+                "1",
+                source.resolve().as_uri(),
+                commit,
+            )
+            git(destination, "checkout", "--detach", "FETCH_HEAD")
+            shallow_ok = git(destination, "rev-parse", "HEAD") == commit
+        except RuntimeError:
+            shallow_ok = False
+    if not shallow_ok:
+        shutil.rmtree(destination, ignore_errors=True)
+        clone_flag = "--no-hardlinks" if source_is_shallow else "--no-local"
+        git(
+            destination.parent,
+            "clone",
+            clone_flag,
+            "--no-checkout",
+            "--",
+            str(source),
+            str(destination),
+        )
+        git(destination, "checkout", "--detach", commit)
+        git(destination, "remote", "remove", "origin")
     if (destination / ".gitmodules").exists():
         raise ValueError("submodule sources are unsupported")
 
