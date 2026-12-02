@@ -1423,6 +1423,7 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
         if "operator_token_env" in runtime
         else str(runtime.get("operator_token", ""))
     )
+    contributor = ""
     if "contributor_token_env" in runtime:
         contributor = secret(_require(runtime, "contributor_token_env", str))
         if contributor and (len(contributor) < 32 or contributor == operator_token):
@@ -1431,6 +1432,16 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
             )
     if operator_token and len(operator_token) < 32:
         raise ConfigError("the operator credential must be at least 32 characters")
+    workers = raw.get("workers", {})
+    if isinstance(workers, dict):
+        for item in workers.values():
+            if not isinstance(item, dict) or not isinstance(item.get("token_env"), str):
+                continue  # deployment validation below reports malformed worker tables
+            worker_token = secret(item["token_env"])
+            if worker_token and worker_token in {operator_token, contributor}:
+                raise ConfigError(
+                    "worker credentials must differ from operator and contributor credentials"
+                )
 
     normalized_sources = _normalize_sources(raw, repositories, commands, source_path)
     from dark_factory.runners import validate_runner_table

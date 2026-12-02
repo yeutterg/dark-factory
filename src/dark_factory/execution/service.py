@@ -29,7 +29,7 @@ class ExecutionService:
         if not item:
             return False
         expected = secret(item["token_env"])
-        forbidden = {self.cfg.operator_token}
+        forbidden = {self.cfg.operator_token, self.cfg.contributor_token}
         other = [
             secret(v["token_env"]) for k, v in self.cfg.workers.items() if k != worker
         ]

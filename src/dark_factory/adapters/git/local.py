@@ -121,7 +121,9 @@ def capture(
         ":!.mypy_cache/**",
         ":!.ruff_cache/**",
     )
-    names = git(workspace, "diff", "--cached", "--name-only", "-z", base).split("\0")
+    names = git(
+        workspace, "diff", "--cached", "--no-renames", "--name-only", "-z", base
+    ).split("\0")
     names = [name for name in names if name]
     flags = [
         name
@@ -133,7 +135,9 @@ def capture(
         if len(names) > limits["max_files"]:
             flags.append(f"diff-size: {len(names)} files exceeds {limits['max_files']}")
         changed = 0
-        for line in git(workspace, "diff", "--cached", "--numstat", base).splitlines():
+        for line in git(
+            workspace, "diff", "--cached", "--no-renames", "--numstat", base
+        ).splitlines():
             added, removed, _ = (line.split("\t") + ["0", "0", ""])[:3]
             changed += (int(added) if added.isdigit() else 0) + (
                 int(removed) if removed.isdigit() else 0

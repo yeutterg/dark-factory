@@ -316,7 +316,8 @@ class Store:
             at TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(release_id, gate));
         CREATE TABLE IF NOT EXISTS release_confirmations (
             release_id TEXT NOT NULL, item TEXT NOT NULL, actor TEXT NOT NULL,
-            at TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(release_id, item));
+            at TEXT NOT NULL, evidence TEXT NOT NULL, package_digest TEXT,
+            PRIMARY KEY(release_id, item));
         CREATE TABLE IF NOT EXISTS external_submissions (
             root_id TEXT NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL,
             digest TEXT NOT NULL, plan_digest TEXT NOT NULL, base TEXT NOT NULL,
@@ -467,6 +468,14 @@ class Store:
         for column, kind in release_columns.items():
             if column not in present:
                 self.conn.execute(f"ALTER TABLE releases ADD COLUMN {column} {kind}")
+        confirmation_columns = {
+            row[1]
+            for row in self.conn.execute("PRAGMA table_info(release_confirmations)")
+        }
+        if "package_digest" not in confirmation_columns:
+            self.conn.execute(
+                "ALTER TABLE release_confirmations ADD COLUMN package_digest TEXT"
+            )
         present = {
             row[1] for row in self.conn.execute("PRAGMA table_info(supervisor_calls)")
         }

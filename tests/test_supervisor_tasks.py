@@ -370,7 +370,11 @@ def test_structured_supervisor_adapter_requests_schema_and_accounts_for_usage():
             "input": {
                 "root_id": "root_1",
                 "base_revision": 3,
-                "limits": {"max_output_tokens": 800},
+                "limits": {
+                    "max_input_tokens": 1200,
+                    "max_output_tokens": 800,
+                    "max_cost_cents": 1,
+                },
             },
         },
         "secret",

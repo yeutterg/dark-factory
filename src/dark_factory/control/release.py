@@ -445,8 +445,11 @@ class ReleaseMixin(ControllerCore):
         confirmed = {
             r["item"]
             for r in self.store.query(
-                "SELECT item FROM release_confirmations WHERE release_id=?", (rid,)
+                "SELECT item,package_digest FROM release_confirmations WHERE release_id=?",
+                (rid,),
             )
+            if release["package_digest"] is None
+            or r["package_digest"] == release["package_digest"]
         }
         if release["status"] == "verifying" and set(manual) <= confirmed:
             self.store.execute(
@@ -778,8 +781,15 @@ class ReleaseMixin(ControllerCore):
         if release["status"] not in {"verifying", "package_approved", "staging"}:
             raise ControllerError(f"release is {release['status']}")
         self.store.execute(
-            "INSERT OR REPLACE INTO release_confirmations(release_id,item,actor,at,evidence) VALUES (?,?,?,?,?)",
-            (rid, item, actor, now_iso(), evidence or "confirmed"),
+            "INSERT OR REPLACE INTO release_confirmations(release_id,item,actor,at,evidence,package_digest) VALUES (?,?,?,?,?,?)",
+            (
+                rid,
+                item,
+                actor,
+                now_iso(),
+                evidence or "confirmed",
+                release["package_digest"],
+            ),
         )
         self.store.audit(actor, "release.confirm", {"release": rid, "item": item})
         self._maybe_ready_to_promote(rid)
@@ -950,6 +960,10 @@ class ReleaseMixin(ControllerCore):
                 else:
                     stage = "build"
             with self.store.transaction():
+                if stage in AUTOMATIC_FIRST or stage in AFTER_PACKAGE_APPROVAL:
+                    self.store.execute(
+                        "DELETE FROM release_confirmations WHERE release_id=?", (rid,)
+                    )
                 for later in order[order.index(stage) :]:
                     self.store.execute(
                         "DELETE FROM release_stages WHERE release_id=? AND stage=?",

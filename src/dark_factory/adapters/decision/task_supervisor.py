@@ -122,11 +122,26 @@ def handle(
     max_output = limits.get("max_output_tokens")
     if type(max_output) is not int or not 1 <= max_output <= 4096:
         raise ContractError("bounded max_output_tokens required")
+    max_input = limits.get("max_input_tokens")
+    if type(max_input) is not int or max_input < 1:
+        raise ContractError("bounded max_input_tokens required")
+    max_cost = limits.get("max_cost_cents")
+    if type(max_cost) is not int or max_cost < 1:
+        raise ContractError("bounded max_cost_cents required")
+    worst_case_cost = math.ceil(
+        max_input * input_price / 1_000_000 * 100
+        + max_output * output_price / 1_000_000 * 100
+    )
+    if worst_case_cost > max_cost:
+        raise ContractError("worst-case provider cost exceeds max_cost_cents")
+    serialized_state = json.dumps(state, sort_keys=True)
+    if len(serialized_state.encode()) > max_input * 4:
+        raise ContractError("serialized prompt exceeds max_input_tokens")
     body = {
         "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": json.dumps(state, sort_keys=True)},
+            {"role": "user", "content": serialized_state},
         ],
         "max_tokens": max_output,
         "temperature": 0,
@@ -156,6 +171,12 @@ def handle(
         input_tokens * input_price / 1_000_000 * 100
         + output_tokens * output_price / 1_000_000 * 100
     )
+    if input_tokens > max_input:
+        raise ContractError("provider input usage exceeds max_input_tokens")
+    if output_tokens > max_output:
+        raise ContractError("provider output usage exceeds max_output_tokens")
+    if cost > max_cost:
+        raise ContractError("provider cost exceeds max_cost_cents")
     return {
         "contract_version": 1,
         "request_id": request["request_id"],

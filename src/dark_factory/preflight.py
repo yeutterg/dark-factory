@@ -76,10 +76,14 @@ def inspect_configuration(cfg):
         if checks[-1]["passed"]:
             roles.update(adapter.roles)
         if route.harness != "fake":
+            try:
+                has_cred = bool(secret(route.auth_env))
+            except (OSError, ValueError):
+                has_cred = False
             checks.append(
                 {
                     "name": "credential-source:" + name,
-                    "passed": bool(secret(route.auth_env)) or bool(cfg.workers),
+                    "passed": has_cred or bool(cfg.workers),
                     "requirement": "explicit environment credential or configured harness-native login source; validity unverified",
                 }
             )
@@ -148,11 +152,18 @@ def inspect_configuration(cfg):
                 and all(s.get("require_live_evidence") for s in cfg.sources.values()),
             }
         )
+
     # Presence is not authentication validity. Never extract logins or print values.
+    def _env_present(ref: str) -> bool:
+        try:
+            return bool(secret(ref))
+        except (OSError, ValueError):
+            return False
+
     credential_references = [
         {
             "route": name,
-            "environment_present": bool(secret(route.auth_env)),
+            "environment_present": _env_present(route.auth_env),
             "native_login_possible": False,
         }
         for name, route in cfg.routes.items()

@@ -614,6 +614,9 @@ def test_phase1_authority_opt_in_ownership_mode_and_route_rules(tmp_path):
             ctrl.work_status(op_wid, actor)
 
         # Remediators must be coder routes (not reviewer routes).
+        wid_rev = ctrl.work_start(
+            cfg.repositories[0], 24, actor, "Reviewer rem", "", execution_mode="factory"
+        )["work_item_id"]
         base_coder = cfg.routes[cfg.role_routes["coder"]]
         cfg.routes["live-reviewer"] = replace(
             base_coder,
@@ -624,9 +627,6 @@ def test_phase1_authority_opt_in_ownership_mode_and_route_rules(tmp_path):
             account_kind="subscription",
             auth_env="TEST_CODEX_AUTH",
         )
-        wid_rev = ctrl.work_start(
-            cfg.repositories[0], 24, actor, "Reviewer rem", "", execution_mode="factory"
-        )["work_item_id"]
         with pytest.raises(ControllerError, match="must be a coder route"):
             ctrl.work_plan(
                 wid_rev,
