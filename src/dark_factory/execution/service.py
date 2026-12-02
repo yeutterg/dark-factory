@@ -12,7 +12,8 @@ from pathlib import Path
 from dark_factory import artifacts
 from dark_factory.controller import ControllerError
 from dark_factory.execution.packages import identity, pack, unpack
-from dark_factory.models import ACTIVE_ATTEMPT
+from dark_factory.execution.policy import effective_soft_load
+from dark_factory.models import ACTIVE_ATTEMPT, sql_set
 from dark_factory.secrets import secret
 from dark_factory.store import now_iso
 
@@ -109,6 +110,42 @@ class ExecutionService:
         valid, available = self._parse_capacity(worker, capacity)
         return valid and available
 
+    def _eligible_shed_peer(self, worker):
+        settings = self.cfg.workers[worker]
+        environments = set(settings["environments"])
+        now = datetime.now(UTC)
+        for peer_id, peer_settings in self.cfg.workers.items():
+            if peer_id == worker or not environments.intersection(
+                peer_settings["environments"]
+            ):
+                continue
+            row = self.store.one("SELECT * FROM workers WHERE id=?", (peer_id,))
+            if not row or not row["last_heartbeat"]:
+                continue
+            try:
+                age = (
+                    now - datetime.fromisoformat(row["last_heartbeat"])
+                ).total_seconds()
+                telemetry = json.loads(row["telemetry_json"] or "{}")
+                peer_load = float(telemetry["load"])
+                peer_free = float(telemetry["free_gb"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            lease = peer_settings.get("lease_seconds", self.cfg.lease_seconds(peer_id))
+            if age > max(30, lease * 2):
+                continue
+            active = self.store.one(
+                f"SELECT COUNT(*) n FROM attempts WHERE worker_id=? AND status IN {sql_set(ACTIVE_ATTEMPT)}",
+                (peer_id,),
+            )["n"]
+            if (
+                peer_load <= effective_soft_load(peer_settings)
+                and peer_free >= peer_settings.get("min_free_gb", 2)
+                and active < peer_settings.get("max_parallel", 1)
+            ):
+                return peer_id
+        return None
+
     def claim(self, worker, request_id, capacity=None):
         if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
             raise ValueError("bounded request_id required")
@@ -121,9 +158,35 @@ class ExecutionService:
             self.ctrl.completeness_tick()
         with self.store.transaction():
             caps = self._capabilities(worker)
-            valid, available = self._parse_capacity(worker, capacity)
+            valid, _available = self._parse_capacity(worker, capacity)
             if not valid:
                 return None
+            pressure = "healthy"
+            shed_to = None
+            if isinstance(capacity, dict) and valid:
+                settings = self.cfg.workers[worker]
+                load = float(capacity["load"])
+                free_gb = float(capacity["free_gb"])
+                if load > settings.get("max_load", 0.8) or free_gb < settings.get(
+                    "min_free_gb", 2
+                ):
+                    pressure = "overloaded"
+                elif load > effective_soft_load(settings):
+                    shed_to = self._eligible_shed_peer(worker)
+                    pressure = "shedding" if shed_to else "finishing_only"
+            old_row = self.store.one(
+                "SELECT telemetry_json FROM workers WHERE id=?", (worker,)
+            )
+            try:
+                old_telemetry = (
+                    json.loads(old_row["telemetry_json"] or "{}") if old_row else {}
+                )
+            except (TypeError, ValueError):
+                old_telemetry = {}
+            telemetry = dict(capacity) if isinstance(capacity, dict) and valid else {}
+            telemetry["pressure"] = pressure
+            if shed_to:
+                telemetry["shed_to"] = shed_to
             # An authenticated worker polling for work is online even when
             # capacity-throttled or when no assignment is eligible. Record valid
             # telemetry so operators can see why dispatch is paused.
@@ -137,10 +200,22 @@ class ExecutionService:
                     worker,
                     json.dumps(caps),
                     now_iso(),
-                    json.dumps(capacity or {}),
+                    json.dumps(telemetry),
                 ),
             )
-            if not available:
+            if pressure == "shedding" and (
+                old_telemetry.get("pressure") != pressure
+                or old_telemetry.get("shed_to") != shed_to
+            ):
+                try:
+                    self.store.audit(
+                        worker,
+                        "worker.load_shed",
+                        {"worker": worker, "shed_to": shed_to},
+                    )
+                except Exception:
+                    pass
+            if pressure in {"overloaded", "shedding"}:
                 return None
             previous = self.store.get_op(key, "")
             if previous:
@@ -151,7 +226,9 @@ class ExecutionService:
                     raise ControllerError("replayed assignment is fenced")
                 path = self.store.state_dir / "dispatch" / previous / "assignment.json"
                 return json.loads(path.read_text())
-            claimed = self.ctrl.claim_job(worker, caps)
+            claimed = self.ctrl.claim_job(
+                worker, caps, finishing_only=pressure == "finishing_only"
+            )
             if claimed is None:
                 return None
             directory = self.store.state_dir / "dispatch" / claimed["attempt_id"]

@@ -129,6 +129,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_init_profile.add_argument("--allow-path", action="append", default=[])
     p_init_profile.add_argument("--interactive", action="store_true")
     p_init_profile.add_argument("--force", action="store_true")
+    p_init_worker = sub.add_parser(
+        "init-worker", help="Enroll a remote execution worker"
+    )
+    p_init_worker.add_argument("worker_id")
+    p_init_worker.add_argument("--url", required=True)
+    p_init_worker.add_argument("--config", required=True, type=Path)
+    p_init_worker.add_argument("--output", type=Path)
+    p_init_worker.add_argument("--state-dir", type=Path)
+    p_init_worker.add_argument("--environment", dest="environments", action="append")
+    p_init_worker.add_argument("--max-load", type=float, default=4.0)
+    p_init_worker.add_argument("--soft-load", type=float)
+    p_init_worker.add_argument("--min-free-gb", type=float, default=2)
+    p_init_worker.add_argument("--max-parallel", type=int, default=1)
+    p_init_worker.add_argument("--force", action="store_true")
     p_mcp = sub.add_parser("mcp", help="Run the contributor-scoped stdio MCP server")
     p_mcp.add_argument("--actor", default="mcp")
     p_improve = sub.add_parser(
@@ -464,6 +478,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         "mcp",
         "init-profile",
         "init-machine",
+        "init-worker",
     }:
         from dark_factory.config import load_sibling_tokens
 
@@ -553,6 +568,24 @@ def _dispatch(args: argparse.Namespace) -> int:
         )
         print(json.dumps(result, indent=2))
         return 0
+    if args.cmd == "init-worker":
+        from dark_factory.profile_init import init_worker
+
+        result = init_worker(
+            args.worker_id,
+            url=args.url,
+            config_path=args.config,
+            output_path=args.output,
+            state_dir=args.state_dir,
+            environments=args.environments,
+            max_load=args.max_load,
+            soft_load=args.soft_load,
+            min_free_gb=args.min_free_gb,
+            max_parallel=args.max_parallel,
+            force=args.force,
+        )
+        print(json.dumps(result, indent=2))
+        return 0
     if args.cmd == "mcp":
         if not args.config:
             raise ConfigError("--config is required for mcp")
@@ -583,6 +616,10 @@ def _dispatch(args: argparse.Namespace) -> int:
             "accounts",
             "ca_file",
             "max_parallel",
+            "environments",
+            "max_load",
+            "soft_load",
+            "min_free_gb",
         }:
             raise ConfigError("unknown execution worker profile fields")
         slots = data.get("max_parallel", 1)

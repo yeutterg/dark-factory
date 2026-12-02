@@ -19,6 +19,7 @@ from dark_factory.adapters.harness.external import tree_fingerprint
 from dark_factory.control.base import ControllerCore, ControllerError, atomic
 from dark_factory.execution.policy import (
     effective_routes,
+    effective_soft_load,
     permitted_routes_by_role,
     selected_route,
     validate_route_overrides,
@@ -491,7 +492,7 @@ class ExternalWorkMixin(ControllerCore):
             has_worktree=has_worktree,
         )
         dispatch_blocked = (
-            self._worker_capacity_blockers()
+            self._worker_capacity_blockers(wid)
             if next_step["who_acts"] == "worker"
             else []
         )
@@ -505,7 +506,7 @@ class ExternalWorkMixin(ControllerCore):
                     + "."
                 ),
             }
-        return {
+        result = {
             "work_item_id": wid,
             "status": root["status"],
             "ready_for_review": ready_for_review,
@@ -525,8 +526,25 @@ class ExternalWorkMixin(ControllerCore):
             "open_findings": external.get("unresolved_findings", []),
             "awaiting_submission": awaiting_submission,
         }
+        worker_pressure = self._worker_pressure()
+        if worker_pressure:
+            result["worker_pressure"] = worker_pressure
+        return result
 
-    def _worker_capacity_blockers(self) -> list[str]:
+    def _worker_pressure(self) -> list[dict]:
+        pressure = []
+        for row in self.store.query(
+            "SELECT id, telemetry_json FROM workers ORDER BY id"
+        ):
+            try:
+                telemetry = json.loads(row["telemetry_json"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if telemetry.get("pressure") not in {None, "healthy"}:
+                pressure.append({"worker": row["id"], **telemetry})
+        return pressure
+
+    def _worker_capacity_blockers(self, wid=None) -> list[str]:
         """Return reasons when every connected configured worker is capacity-throttled."""
         if not self.cfg.workers:
             return []
@@ -538,6 +556,7 @@ class ExternalWorkMixin(ControllerCore):
         }
         blockers: list[str] = []
         has_unthrottled = False
+        connected_pressures: list[str] = []
         for worker_id, settings in self.cfg.workers.items():
             row = rows.get(worker_id)
             if not row:
@@ -549,6 +568,7 @@ class ExternalWorkMixin(ControllerCore):
             if not isinstance(telemetry, dict) or not telemetry:
                 has_unthrottled = True
                 continue
+            connected_pressures.append(telemetry.get("pressure", "healthy"))
             reasons: list[str] = []
             max_load = float(settings.get("max_load", 0.8))
             min_free_gb = float(settings.get("min_free_gb", 2))
@@ -572,8 +592,28 @@ class ExternalWorkMixin(ControllerCore):
                     pass
             if reasons:
                 blockers.append(f"{worker_id}: " + "; ".join(reasons))
+            elif telemetry.get("pressure") == "finishing_only":
+                load = float(telemetry.get("load", 0))
+                soft_load = effective_soft_load(settings)
+                blockers.append(
+                    f"{worker_id}: pressured (finishing_only), load {load:.2f} "
+                    f"exceeds soft_load {soft_load:.2f}"
+                )
             else:
                 has_unthrottled = True
+        waiting_new = bool(
+            self.store.one(
+                "SELECT 1 FROM jobs WHERE kind IN ('plan','implement') AND status='ready' "
+                + ("AND work_item_id=? " if wid else "")
+                + "LIMIT 1",
+                (wid,) if wid else (),
+            )
+        )
+        all_finishing = bool(connected_pressures) and all(
+            value == "finishing_only" for value in connected_pressures
+        )
+        if all_finishing and not waiting_new:
+            return []
         return [] if has_unthrottled else blockers
 
     @staticmethod

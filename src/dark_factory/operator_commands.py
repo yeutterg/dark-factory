@@ -499,6 +499,7 @@ LOCAL_ONLY = frozenset(
         "init-repo",  # Writes files into a local repository.
         "init-machine",  # Writes machine-level defaults and login inheritance modes.
         "init-profile",  # Writes an isolated local factory.toml profile.
+        "init-worker",  # Writes an outbound worker profile and token file.
         "improve",  # Reads local evidence; performs no external action.
         "eval-capture",  # Exports a local verified history fixture.
         "eval-run",  # Runs an offline local golden suite.

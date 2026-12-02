@@ -15,6 +15,7 @@ import time
 import tomllib
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from dark_factory.adapters.env import linux_bwrap
 from dark_factory.adapters.git.github import (
@@ -864,6 +865,124 @@ def _worker_profile_toml(meta: dict[str, Any], state_dir: Path) -> str:
             ]
         )
     return "\n".join(lines)
+
+
+def init_worker(
+    worker_id: str,
+    *,
+    url: str,
+    config_path: Path,
+    output_path: Path | None = None,
+    state_dir: Path | None = None,
+    environments: list[str] | None = None,
+    max_load: float = 4.0,
+    soft_load: float | None = None,
+    min_free_gb: float = 2,
+    max_parallel: int = 1,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Create a standalone, outbound-only worker profile and its token file."""
+    from dark_factory.execution.policy import effective_soft_load
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", worker_id or ""):
+        raise ValueError("worker_id must be a lowercase slug")
+    parsed = urlparse(url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or (
+            parsed.scheme == "http"
+            and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        )
+    ):
+        raise ValueError("remote workers require HTTPS or an explicit loopback URL")
+    config_path = Path(config_path).expanduser().resolve()
+    raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    project_id = raw.get("project", {}).get("id")
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError("factory.toml has no project id")
+    envs = environments or ["local"]
+    if not all(isinstance(item, str) and item for item in envs):
+        raise ValueError("environments must be non-empty names")
+    settings = {"max_load": max_load}
+    if soft_load is not None:
+        settings["soft_load"] = soft_load
+    effective = effective_soft_load(settings)
+    if max_load <= 0 or effective <= 0 or effective > max_load:
+        raise ValueError("soft_load must be positive and no greater than max_load")
+    if min_free_gb < 0 or type(max_parallel) is not int or not 1 <= max_parallel <= 32:
+        raise ValueError("invalid worker capacity limits")
+    output = (
+        Path(output_path).expanduser().resolve()
+        if output_path
+        else config_path.with_name(f"{worker_id}.toml")
+    )
+    tokens = output.with_name("tokens.env")
+    if not force and (output.exists() or tokens.exists()):
+        raise FileExistsError("worker profile or tokens.env already exists")
+    resolved_state = (
+        Path(state_dir).expanduser().resolve()
+        if state_dir
+        else (Path.home() / ".dark-factory" / worker_id).resolve()
+    )
+    token_env = re.sub(r"[^A-Z0-9]", "_", f"{project_id}_{worker_id}_TOKEN".upper())
+    lines = [
+        f"url = {_toml_str(url.rstrip('/'))}",
+        f"project_id = {_toml_str(project_id)}",
+        f"worker_id = {_toml_str(worker_id)}",
+        f"token_env = {_toml_str(token_env)}",
+        f"state_dir = {_toml_str(str(resolved_state))}",
+        f"environments = {_toml_list(envs)}",
+        f"max_load = {float(max_load)}",
+        f"soft_load = {effective}",
+        f"min_free_gb = {float(min_free_gb)}",
+        f"max_parallel = {max_parallel}",
+        "",
+    ]
+    seen_accounts = set()
+    for route in raw.get("routes", {}).values():
+        account = route.get("billing_account")
+        if not account or account in seen_accounts:
+            continue
+        seen_accounts.add(account)
+        lines.extend(
+            [
+                f"[accounts.{_toml_str(account)}]",
+                f"provider = {_toml_str(str(route.get('provider', '')))}",
+                f"account_kind = {_toml_str(str(route.get('account_kind', '')))}",
+                f"auth_env = {_toml_str(str(route.get('auth_env', '')))}",
+                "",
+            ]
+        )
+    snippet = "\n".join(
+        [
+            f"[workers.{worker_id}]",
+            f"token_env = {_toml_str(token_env)}",
+            f"max_load = {float(max_load)}",
+            f"soft_load = {effective}",
+            f"min_free_gb = {float(min_free_gb)}",
+            f"max_parallel = {max_parallel}",
+            f"environments = {_toml_list(envs)}",
+        ]
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(lines), encoding="utf-8")
+    os.chmod(output, 0o644)
+    fd = os.open(tokens, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fp:
+        fp.write(f"{token_env}={secrets.token_hex(32)}\n")
+    os.chmod(tokens, 0o600)
+    return {
+        "worker_profile_path": str(output),
+        "tokens_path": str(tokens),
+        "worker_id": worker_id,
+        "token_env": token_env,
+        "controller_toml_snippet": snippet,
+    }
 
 
 def init_profile(
