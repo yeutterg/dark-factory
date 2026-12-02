@@ -550,10 +550,12 @@ def build_profile_toml(
     elif checkout_path is not None and (checkout_path / ".venv/bin/pytest").is_file():
         checks_cmd = [str((checkout_path / ".venv/bin/pytest").resolve()), "-q"]
     else:
-        sibling_pytest = Path(sys.executable).resolve().parent / "pytest"
+        sibling_pytest = Path(sys.executable).parent / "pytest"
         checks_cmd = [
             str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
             "-q",
+            "-o",
+            "cache_dir=/tmp/dark-factory-pytest-cache",
         ]
     protected = ["factory", ".github", ".factory-skill"]
     if checkout_path is not None:
