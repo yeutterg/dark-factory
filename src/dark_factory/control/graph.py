@@ -67,7 +67,13 @@ def _cycles(jobs: list[JobSpec]) -> bool:
 
 
 def default_bootstrap_graph(
-    root_id: str, repo: str, ceiling: int, route_ids: list[str], max_repairs: int = 0
+    root_id: str,
+    repo: str,
+    ceiling: int,
+    route_ids: list[str],
+    max_repairs: int = 0,
+    plan_budget_cents: int = 50,
+    review_budget_cents: int = 50,
 ) -> PlanGraph:
     jobs = [
         JobSpec(
@@ -75,7 +81,7 @@ def default_bootstrap_graph(
             "plan",
             role="planner",
             repo=repo,
-            budget_cents=50,
+            budget_cents=plan_budget_cents,
             timeout_seconds=600,
         ),
         JobSpec(
@@ -84,7 +90,7 @@ def default_bootstrap_graph(
             role="critic",
             repo=repo,
             depends_on=["plan"],
-            budget_cents=50,
+            budget_cents=plan_budget_cents,
             timeout_seconds=600,
         ),
         JobSpec(
@@ -111,7 +117,7 @@ def default_bootstrap_graph(
             role="reviewer",
             repo=repo,
             depends_on=["check"],
-            budget_cents=50,
+            budget_cents=review_budget_cents,
             timeout_seconds=600,
         ),
     ]
@@ -141,7 +147,7 @@ def default_bootstrap_graph(
                 role="reviewer",
                 repo=repo,
                 depends_on=["repair-check"],
-                budget_cents=50,
+                budget_cents=review_budget_cents,
                 timeout_seconds=600,
                 repair=True,
             ),

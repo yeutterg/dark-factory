@@ -231,6 +231,8 @@ class ExecutionService:
 
     def heartbeat(self, worker, aid):
         row = self._owned(worker, aid)
+        if self.store.get_op(f"intervene:{aid}", ""):
+            return False
         return row["status"] in {"leased", "running"} and self.ctrl.heartbeat(
             worker, aid
         )

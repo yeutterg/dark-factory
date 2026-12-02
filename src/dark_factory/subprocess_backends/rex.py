@@ -288,7 +288,7 @@ class RexBackend:
             return AgentStatus(state="unknown", source=self.name)
         try:
             proc = self._run(
-                ["block", "call", target_id, "program_status"],
+                ["block", "call", "program_status", "-b", target_id],
                 timeout=5.0,
                 force_no_autostart=True,
             )

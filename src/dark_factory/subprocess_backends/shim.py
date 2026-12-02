@@ -94,7 +94,12 @@ def run_wrapped(spec_path: Path) -> int:
     error_msg = ""
     exit_code = 1
     total = 0
-    deadline = time.monotonic() + timeout_seconds
+    now = time.monotonic()
+    deadline = now + timeout_seconds
+    idle_timeout = float(
+        spec.get("idle_timeout_seconds") or min(300.0, timeout_seconds)
+    )
+    last_activity = now
     try:
         with (
             stdin_path.open("rb") as stdin_file,
@@ -125,16 +130,24 @@ def run_wrapped(spec_path: Path) -> int:
                     error_kind = "cancelled"
                     error_msg = "command cancelled"
                     break
-                remaining = deadline - time.monotonic()
+                cur = time.monotonic()
+                remaining = deadline - cur
                 if remaining <= 0:
                     error_kind = "timeout"
                     error_msg = f"command timed out after {timeout_seconds}s"
+                    break
+                if idle_timeout > 0 and cur - last_activity >= idle_timeout:
+                    error_kind = "timeout"
+                    error_msg = (
+                        f"command stalled with no output for {int(idle_timeout)}s"
+                    )
                     break
                 for key, _ in selector.select(min(remaining, 0.1)):
                     data = os.read(key.fd, 65536)
                     if not data:
                         selector.unregister(key.fileobj)
                         continue
+                    last_activity = time.monotonic()
                     total += len(data)
                     if total > max_output_bytes:
                         error_kind = "output_limit"

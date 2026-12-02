@@ -42,7 +42,7 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "claude-code": {
         "binary": "claude",
-        "model": "claude-sonnet-4-6",
+        "model": "claude-opus-4-8",
         "account_kind": "subscription",
         "provider": "claude-subscription",
         "endpoint": "https://api.anthropic.com",

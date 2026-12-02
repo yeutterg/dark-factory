@@ -330,12 +330,22 @@ class PlanningMixin(ControllerCore):
         ceiling = self.cfg.budgets["root_cents"]
         if improving:
             ceiling = min(ceiling, self.cfg.improvement["budget_cents"])
+        plan_step_budget = (
+            min(150, self.cfg.budgets["planning_cents"] // 2)
+            if not simulation and self.cfg.budgets["planning_cents"] >= 300
+            else 50
+        )
+        review_step_budget = (
+            min(150, ceiling // 8) if not simulation and ceiling >= 1200 else 50
+        )
         graph = default_bootstrap_graph(
             work_item_id,
             row["repo"],
             ceiling,
             list(self.cfg.routes),
             self.cfg.max_repairs,
+            plan_budget_cents=plan_step_budget,
+            review_budget_cents=review_step_budget,
         )
         for job in graph.jobs:
             if job.kind == "implement":

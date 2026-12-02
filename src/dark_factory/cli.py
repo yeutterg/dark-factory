@@ -711,8 +711,18 @@ def _dispatch(args: argparse.Namespace) -> int:
             raise
         return run_remote(load_operator_endpoint(args.config))
     try:
+        sibling_worker_profile = Path(args.config).with_name("worker.toml")
+        use_sibling_execution_worker = (
+            bool(ctrl.cfg.workers)
+            and args.cmd == "serve"
+            and bool(args.worker)
+            and sibling_worker_profile.is_file()
+        )
         if ctrl.cfg.workers and (
-            args.cmd == "run-worker" or args.cmd == "serve" and args.worker
+            args.cmd == "run-worker"
+            or (
+                args.cmd == "serve" and args.worker and not use_sibling_execution_worker
+            )
         ):
             raise ConfigError(
                 "project-scoped workers run separately; use execution-worker"
@@ -789,9 +799,23 @@ def _dispatch(args: argparse.Namespace) -> int:
 
             worker_thread = (
                 threading.Thread(target=local_worker, daemon=True)
-                if args.worker
+                if args.worker and not use_sibling_execution_worker
                 else None
             )
+            worker_proc = None
+            if use_sibling_execution_worker:
+                import subprocess
+
+                worker_proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "dark_factory",
+                        "execution-worker",
+                        "--profile",
+                        str(sibling_worker_profile),
+                    ]
+                )
             housekeeping_thread = threading.Thread(
                 target=_housekeeping_loop,
                 args=(ctrl, store, stop),
@@ -823,6 +847,12 @@ def _dispatch(args: argparse.Namespace) -> int:
                 stop.set()
                 ctrl.drain("shutdown")
                 ctrl.stop_active_processes(reason[0])
+                if worker_proc is not None and worker_proc.poll() is None:
+                    worker_proc.terminate()
+                    try:
+                        worker_proc.wait(timeout=10)
+                    except Exception:
+                        worker_proc.kill()
                 housekeeping_thread.join(timeout=15)
                 if worker_thread:
                     worker_thread.join(timeout=15)

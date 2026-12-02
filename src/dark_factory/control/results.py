@@ -478,6 +478,9 @@ class ResultsMixin(ControllerCore):
                 )
                 # Classification reads only the controller's or harness's own error,
                 # never the agent's answer.
+                intervened = bool(self.store.get_op(f"intervene:{attempt_id}", ""))
+                if intervened and not ok:
+                    cause = "operator intervention: checkpointed for operator guidance"
                 if correctness_failure:
                     if not self._activate_repair(root["id"], job, attempt_id):
                         self._fail_root(root["id"], reason)
