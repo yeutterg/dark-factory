@@ -34,11 +34,11 @@ if TYPE_CHECKING:
     from dark_factory.ui.app import DarkFactoryApp
 
 GLOBAL_KEYS = [
-    ("i", "new work"),
-    ("l", "releases"),
-    ("w", "workers"),
-    ("s", "settings"),
-    ("?", "keys"),
+    ("i", "new"),
+    ("L", "rel"),
+    ("w", "wrk"),
+    ("s", "cfg"),
+    ("?", "help"),
 ]
 TABS = (
     ("activity", "activity"),
@@ -51,6 +51,14 @@ TABS = (
     ("tasks", "tasks"),
 )
 ISSUE_REF = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 class Line(Widget):
@@ -164,6 +172,7 @@ class Help(ModalScreen[None]):
         Binding("escape", "close", show=False),
         Binding("question_mark", "close", show=False),
         Binding("enter", "close", show=False),
+        Binding("q", "close", show=False),
     ]
 
     def compose(self) -> ComposeResult:
@@ -173,14 +182,20 @@ class Help(ModalScreen[None]):
             ("↵", "open"),
             ("y / n", "approve or accept / reject (asks why)"),
             ("v", "intervene in a running or interrupted agent"),
-            ("1–7", "issue tabs"),
+            ("1–8", "issue tabs"),
             ("gi gb gp", "open the item, branch or change request"),
             ("c", "stop the running step"),
             ("m", "record a manual check"),
             ("o", "read checks and reviews from the PR"),
             ("i", "new work"),
+            ("L", "releases"),
             ("w", "workers"),
             ("s", "settings"),
+            ("d", "done work"),
+            ("a / h / x", "add agent task / add my task / complete my task"),
+            ("]f / [f", "next / previous changed file"),
+            ("b", "switch subprocess backend"),
+            ("f", "file suffix key"),
             ("P D R", "pause, drain, recover"),
             ("r", "refresh"),
             ("esc", "back"),
@@ -193,7 +208,7 @@ class Help(ModalScreen[None]):
             table.add_row(key, label)
         with Vertical(classes="dialog"):
             yield Static(Text("keys", style=f"bold {r.FG}"))
-            yield Static(table)
+            yield VerticalScroll(Static(table), id="help-scroll")
 
     def action_close(self) -> None:
         self.dismiss(None)
@@ -207,7 +222,7 @@ class FactoryScreen(Screen):
         Binding("r", "refresh", "Refresh", show=False),
         Binding("i", "new_work", "New work", show=False),
         Binding("w", "workers", "Workers", show=False),
-        Binding("l", "releases", "Releases", show=False),
+        Binding("L", "releases", "Releases", show=False),
         Binding("s", "settings", "Settings", show=False),
         Binding("j", "move_down", "Move", show=False),
         Binding("k", "move_up", "Move up", show=False),
@@ -247,7 +262,10 @@ class FactoryScreen(Screen):
         return width if width > 0 else max(40, self.app.size.width - 6)
 
     def action_back(self) -> None:
-        self.factory.show_overview()
+        if len(self.app.screen_stack) > 1:
+            self.app.pop_screen()
+        else:
+            self.factory.show_overview()
 
     def action_help(self) -> None:
         self.app.push_screen(Help())
@@ -293,6 +311,8 @@ class FactoryScreen(Screen):
         render = getattr(self, "render_snapshot", None)
         if render:
             self.call_after_refresh(render)
+        if self.factory.connection_error:
+            self.call_after_refresh(self.show_connection_state, True)
 
 
 def set_options(
@@ -489,16 +509,22 @@ class OverviewScreen(FactoryScreen):
         )
 
     async def action_decide(self) -> None:
+        if self.focused is not self.query_one("#execution-table", OptionList):
+            return
         item = self._selected_item()
         if item:
             await self.factory.decide(item)
 
     async def action_reject(self) -> None:
+        if self.focused is not self.query_one("#execution-table", OptionList):
+            return
         item = self._selected_item()
         if item:
             await self.factory.reject(item)
 
     async def action_intervene(self) -> None:
+        if self.focused is not self.query_one("#execution-table", OptionList):
+            return
         item = self._selected_item()
         if item:
             await self.factory.intervene(item)
@@ -638,6 +664,7 @@ class IssueScreen(FactoryScreen):
         ],
         Binding("y", "decide", "Approve / accept", show=False),
         Binding("n", "reject", "Reject", show=False),
+        Binding("v", "intervene", "Intervene", show=False),
         Binding("m", "manual_gate", "Record manual check", show=False),
         Binding("o", "outside_reviews", "Read PR reviews", show=False),
         Binding("c", "stop", "Stop step", show=False),
@@ -736,17 +763,21 @@ class IssueScreen(FactoryScreen):
             "external_remaining"
         ):
             hints.append(("o", "read PR reviews"))
+        contextual = hints + (
+            [key for key in self.KEYS if key[0] in {"a/h", "x"}]
+            if self.tab == "tasks"
+            else []
+        )
+        general = [
+            key
+            for key in self.KEYS
+            if key[0] not in {"a/h", "x"}
+            if key[0] != "c"
+            or (step := r.current_step(item)[0])
+            and step["status"] in r.ACTIVE
+        ]
         self.query_one("#keybar", Line).set(
-            r.keys(
-                [
-                    key
-                    for key in self.KEYS
-                    if key[0] != "c"
-                    or (step := r.current_step(item)[0])
-                    and step["status"] in r.ACTIVE
-                ]
-                + hints
-            ),
+            r.keys(contextual + general),
             r.keys(GLOBAL_KEYS),
         )
 
@@ -1167,7 +1198,7 @@ class IssueScreen(FactoryScreen):
         for entry in item.get("audit", [])[-40:]:
             log.append(r.clock(entry["at"], seconds=True).ljust(10), style=r.DIM)
             log.append(entry["action"].ljust(22), style=r.FG)
-            payload = json.loads(entry.get("payload_json") or "{}")
+            payload = _json_object(entry.get("payload_json"))
             detail = " · ".join(
                 f"{k} {str(v)[:24]}"
                 for k, v in payload.items()
@@ -1224,8 +1255,11 @@ class IssueScreen(FactoryScreen):
             ("test_instructions", "how you'll test it"),
             ("needs_input", "questions"),
         ):
-            if proposal.get(key):
-                out.append_text(_bullet_list(title, proposal[key]))
+            values = proposal.get(key)
+            if key == "test_instructions" and isinstance(values, list):
+                values = [t for t in values if isinstance(t, dict)]
+            if values:
+                out.append_text(_bullet_list(title, values))
                 out.append("\n")
         plan_meta = item.get("plan") or {}
         eff_routes = plan_meta.get("effective_routes") or (
@@ -1287,7 +1321,7 @@ class IssueScreen(FactoryScreen):
             return Text("Checks run after the build step.", style=r.DIM)
         out = Text()
         for evidence in rows:
-            payload = json.loads(evidence.get("payload_json") or "{}")
+            payload = _json_object(evidence.get("payload_json"))
             checks = payload.get("checks") if isinstance(payload, dict) else None
             if isinstance(checks, list):
                 for check in checks:
@@ -1309,6 +1343,8 @@ class IssueScreen(FactoryScreen):
             try:
                 parsed = json.loads(json.loads(evidence["payload_json"])["output"])
             except (ValueError, KeyError, TypeError):
+                continue
+            if not isinstance(parsed, dict):
                 continue
             out.append(
                 "review passed\n\n"
@@ -1377,6 +1413,10 @@ class IssueScreen(FactoryScreen):
     def action_prefix(self, key: str) -> None:
         self.prefix = key
 
+    def on_key(self, event: events.Key) -> None:
+        if self.prefix and event.key not in {"b", "p", "f", "i"}:
+            self.prefix = ""
+
     def _take(self, prefix: str) -> bool:
         taken = self.prefix == prefix
         self.prefix = ""
@@ -1399,8 +1439,12 @@ class IssueScreen(FactoryScreen):
         item = self._item()
         if not item:
             return
-        if which == "i" and item.get("url"):
-            self.app.open_url(item["url"])
+        if which == "i":
+            if item.get("url"):
+                self.app.open_url(item["url"])
+            else:
+                self.notify("This work item has no external issue URL.")
+            return
         elif which == "b":
             self.notify("The candidate isn't pushed to a branch yet.")
         elif pr := (item.get("packet", {}).get("external_reviews") or {}).get("pr"):
@@ -1429,6 +1473,11 @@ class IssueScreen(FactoryScreen):
         item = self._item()
         if item:
             await self.factory.reject(item)
+
+    async def action_intervene(self) -> None:
+        item = self._item()
+        if item:
+            await self.factory.intervene(item)
 
     async def action_manual_gate(self) -> None:
         item = self._item()
@@ -1494,6 +1543,7 @@ class SettingsScreen(FactoryScreen):
         Binding("l", "column(1)", show=False),
         Binding("b", "cycle_backend", "Switch subprocess backend", show=False),
         Binding("e", "edit", show=False),
+        Binding("enter", "edit", show=False),
         Binding("ctrl+r", "reload", "Reload config", show=False),
     ]
 
@@ -1874,7 +1924,11 @@ class SettingsScreen(FactoryScreen):
             (
                 name
                 for name in choices
-                if name != current and backends.get(name, {}).get("server_reachable")
+                if name != current
+                and (
+                    backends.get(name, {}).get("server_reachable")
+                    or backends.get(name, {}).get("autostart")
+                )
             ),
             choices[0],
         )
@@ -2299,6 +2353,10 @@ class NewWorkScreen(FactoryScreen):
     def action_prefix(self) -> None:
         self.prefix = True
 
+    def on_key(self, event: events.Key) -> None:
+        if self.prefix and event.key != "i":
+            self.prefix = False
+
     def action_new_work(self) -> None:
         if self.prefix:
             self.prefix = False
@@ -2324,7 +2382,16 @@ class NewWorkScreen(FactoryScreen):
     def filter_done(self, event: Input.Submitted) -> None:
         value = event.value.strip()
         if ISSUE_REF.match(value):
-            if value not in self.selected:
+            issue = self.candidates.get(value)
+            status = self._status(value, issue)[1] if issue else False
+            if issue is None:
+                self.notify(
+                    "That issue is not in the discovered tracker results.",
+                    severity="warning",
+                )
+            elif not status:
+                self.notify(self._status(value, issue)[0].plain, severity="warning")
+            elif value not in self.selected:
                 self.selected.append(value)
             self.query_text = ""
         field = self.query_one("#issue-input", Input)
@@ -2341,7 +2408,17 @@ class NewWorkScreen(FactoryScreen):
             self.query_one("#candidate-table", OptionList).focus()
             self.render_snapshot()
             return
+        if self.query_text:
+            self.query_text = ""
+            field.value = ""
+            field.display = False
+            self.render_snapshot()
+            return
         super().action_back()
+
+    @on(OptionList.OptionSelected, "#repos")
+    def repo_selected(self) -> None:
+        self.query_one("#candidate-table", OptionList).focus()
 
     async def action_start(self) -> None:
         if not self.selected:
@@ -2420,7 +2497,9 @@ class ReleasesScreen(FactoryScreen):
         yield Line(crumb("releases"), id="crumb")
         with Vertical(classes="panel"):
             yield OptionList(id="release-table")
-            yield Static(id="release-detail")
+            yield VerticalScroll(
+                Static(id="release-detail"), id="release-detail-scroll"
+            )
         yield self.keybar()
 
     def on_mount(self) -> None:

@@ -47,6 +47,8 @@ class DarkFactoryApp(App[None]):
         self.actor = actor
         self.snapshot_data: dict[str, Any] = initial_snapshot or {}
         self.connection_error: str | None = None
+        self._refreshing = False
+        self._refresh_pending = False
 
     async def on_mount(self) -> None:
         if not self.snapshot_data:
@@ -73,58 +75,88 @@ class DarkFactoryApp(App[None]):
     async def refresh_snapshot(
         self, show_error: bool = True, detail_id: str | None = None
     ) -> bool:
-        try:
-            if detail_id is None and isinstance(self.screen, IssueScreen):
-                detail_id = self.screen.work_item_id
-            snapshot = await asyncio.to_thread(self.transport.snapshot, detail_id)
-        except Exception as exc:
-            message = str(exc)
-            changed = message != self.connection_error
-            self.connection_error = message
-            self._render_mounted_screen(True)
-            if show_error and changed:
-                self.notify(str(exc), severity="error", timeout=8)
+        if self._refreshing:
+            self._refresh_pending = True
             return False
-        self.snapshot_data = snapshot
-        was_disconnected = self.connection_error is not None
-        self.connection_error = None
-        self._render_mounted_screen(False)
-        if was_disconnected:
-            self.notify("Controller connection restored")
-        return True
+        self._refreshing = True
+        result = False
+        try:
+            while True:
+                self._refresh_pending = False
+                wanted_detail = detail_id
+                if wanted_detail is None:
+                    issue = next(
+                        (
+                            s
+                            for s in reversed(self.screen_stack)
+                            if isinstance(s, IssueScreen)
+                        ),
+                        None,
+                    )
+                    wanted_detail = issue.work_item_id if issue else None
+                try:
+                    snapshot = await asyncio.to_thread(
+                        self.transport.snapshot, wanted_detail
+                    )
+                except Exception as exc:
+                    message = str(exc)
+                    changed = message != self.connection_error
+                    self.connection_error = message
+                    self._render_mounted_screen(True)
+                    if show_error and changed:
+                        self.notify(message, severity="error", timeout=8)
+                    result = False
+                else:
+                    self.snapshot_data = snapshot
+                    was_disconnected = self.connection_error is not None
+                    self.connection_error = None
+                    self._render_mounted_screen(False)
+                    if was_disconnected:
+                        self.notify("Controller connection restored")
+                    result = True
+                if not self._refresh_pending:
+                    return result
+        finally:
+            self._refreshing = False
 
-    def _replace(self, screen: Screen[Any]) -> None:
-        if isinstance(self.screen, OverviewScreen) and isinstance(
-            screen, OverviewScreen
-        ):
+    def _show(self, screen: Screen[Any]) -> None:
+        if isinstance(self.screen, type(screen)):
             return
-        if len(self.screen_stack) > 1:
-            self.pop_screen()
         self.push_screen(screen)
 
     def show_overview(self) -> None:
-        self._replace(OverviewScreen())
+        if len(self.screen_stack) > 1:
+            self.pop_screen()
+        elif not isinstance(self.screen, OverviewScreen):
+            self.push_screen(OverviewScreen())
 
     def show_issue(self, work_item_id: str) -> None:
-        self._replace(IssueScreen(work_item_id))
+        if (
+            isinstance(self.screen, IssueScreen)
+            and self.screen.work_item_id == work_item_id
+        ):
+            return
+        self._show(IssueScreen(work_item_id))
 
     def show_settings(self) -> None:
-        self._replace(SettingsScreen())
+        self._show(SettingsScreen())
 
     def show_new_work(self) -> None:
-        self._replace(NewWorkScreen())
+        self._show(NewWorkScreen())
 
     def show_done(self) -> None:
-        self._replace(DoneScreen())
+        self._show(DoneScreen())
 
     def show_workers(self) -> None:
-        self._replace(WorkersScreen())
+        self._show(WorkersScreen())
 
     def show_releases(self) -> None:
-        self._replace(ReleasesScreen())
+        self._show(ReleasesScreen())
 
     def show_worker(self, worker_id: str) -> None:
-        self._replace(WorkerScreen(worker_id))
+        if isinstance(self.screen, WorkerScreen) and self.screen.worker_id == worker_id:
+            return
+        self._show(WorkerScreen(worker_id))
 
     async def toggle(self, on: str, off: str, label: str) -> None:
         current = self.snapshot_data.get("dispatch", {}).get(label) == "on"
@@ -222,7 +254,7 @@ class DarkFactoryApp(App[None]):
             self.notify("Nothing needs your decision here", severity="warning")
 
     async def intervene(self, item: dict[str, Any]) -> None:
-        if item["status"] in {"accepted", "rejected", "cancelled"}:
+        if item["status"] in {"accepted", "rejected", "cancelled", "failed"}:
             self.notify("Cannot intervene on a terminal item", severity="warning")
             return
 
@@ -377,12 +409,15 @@ class DarkFactoryApp(App[None]):
             if not value:
                 return
             try:
-                task = available[int(value) - 1]
-            except (ValueError, IndexError):
+                index = int(value)
+            except ValueError:
+                index = 0
+            if index < 1 or index > len(available):
                 self.notify(
                     "Enter a task number shown in the Tasks tab", severity="warning"
                 )
                 return
+            task = available[index - 1]
 
             async def finish(evidence: str | None = "") -> None:
                 if task.get("manual_gate") and not evidence:
@@ -412,6 +447,9 @@ class DarkFactoryApp(App[None]):
             else:
                 await finish()
 
+        if len(available) == 1:
+            await choose("1")
+            return
         self.push_screen(
             TextPrompt(
                 "Which human task did you complete?", "Task number from the Tasks tab"

@@ -241,6 +241,18 @@ VerticalScroll {
     border-top: solid $df-line;
 }
 
+#release-table {
+    height: 1fr;
+}
+
+#release-detail-scroll {
+    height: 1fr;
+}
+
+#help-scroll {
+    height: 1fr;
+}
+
 Input {
     background: $df-chrome;
     border: none;

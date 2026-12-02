@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from test_loop import cfg_for
+from textual.containers import VerticalScroll
 from textual.widgets import OptionList
 
 from dark_factory.api import serve
@@ -25,7 +26,12 @@ from dark_factory.ui.app import (
     run_tui,
 )
 from dark_factory.ui.projection import controller_projection
+from dark_factory.ui.screens import GLOBAL_KEYS, Help
 from dark_factory.ui.transport import OperatorTransport, RemoteTransport
+
+
+def _binding_keys(screen_type: type) -> set[str]:
+    return {binding.key for binding in screen_type.BINDINGS}
 
 
 def test_releases_screen_dispatches_digest_bound_approval():
@@ -573,6 +579,186 @@ def test_tui_keeps_last_snapshot_and_marks_lost_connection():
 
 def test_connection_state_update_is_safe_during_screen_mount():
     NewWorkScreen().show_connection_state(True)
+
+
+def test_l_key_works_in_settings_and_new_work_while_shift_l_opens_releases():
+    assert "l" in _binding_keys(SettingsScreen)
+    assert "l" in _binding_keys(NewWorkScreen)
+    assert "L" in _binding_keys(SettingsScreen)
+    assert ("L", "rel") in GLOBAL_KEYS
+
+
+def test_issue_screen_v_intervene_and_failed_guard():
+    assert "v" in _binding_keys(IssueScreen)
+
+    async def exercise() -> None:
+        transport = FixtureTransport()
+        transport.data["items"][0]["status"] = "failed"
+        app = DarkFactoryApp(transport, "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.intervene(transport.data["items"][0])
+            assert not any(name == "intervene" for name, *_ in transport.commands)
+
+    asyncio.run(exercise())
+
+
+def test_complete_task_rejects_zero_index():
+    async def exercise() -> None:
+        transport = FixtureTransport()
+        item = transport.data["items"][0]
+        item["task_revision"] = 1
+        item["tasks"] = [
+            {
+                "id": "task-1",
+                "title": "Inspect candidate",
+                "owner_kind": "human",
+                "state": "ready",
+                "manual_gate": None,
+            },
+            {
+                "id": "task-2",
+                "title": "Approve candidate",
+                "owner_kind": "human",
+                "state": "ready",
+                "manual_gate": None,
+            },
+        ]
+        app = DarkFactoryApp(transport, "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await app.complete_task(item)
+            await pilot.press("0", "enter")
+            assert not any(name == "task-complete" for name, *_ in transport.commands)
+            await pilot.press("escape")
+            item["tasks"] = item["tasks"][:1]
+            await app.complete_task(item)
+            assert any(name == "task-complete" for name, *_ in transport.commands)
+
+    asyncio.run(exercise())
+
+
+def test_sticky_prefix_clears_and_gi_empty_url_notifies():
+    async def exercise() -> None:
+        transport = FixtureTransport()
+        transport.data["items"][0]["url"] = ""
+        app = DarkFactoryApp(transport, "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("enter", "g", "i")
+            await pilot.pause()
+            assert isinstance(app.screen, IssueScreen)
+            assert app.screen.prefix == ""
+            await pilot.press("g", "z")
+            assert app.screen.prefix == ""
+
+    asyncio.run(exercise())
+
+
+def test_screen_history_esc_and_no_self_replace():
+    async def exercise() -> None:
+        app = DarkFactoryApp(FixtureTransport(), "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("w")
+            workers = app.screen
+            await pilot.press("w")
+            assert app.screen is workers
+            app.show_worker("build-01")
+            await pilot.pause()
+            await pilot.press("escape")
+            assert app.screen is workers
+
+    asyncio.run(exercise())
+
+
+def test_modal_open_preserves_issue_detail_on_refresh():
+    async def exercise() -> None:
+        transport = FixtureTransport()
+        details = []
+        original = transport.snapshot
+
+        def snapshot(detail_id=None):
+            details.append(detail_id)
+            return original(detail_id)
+
+        transport.snapshot = snapshot  # type: ignore[method-assign]
+        app = DarkFactoryApp(transport, "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("enter", "question_mark")
+            await pilot.pause()
+            assert isinstance(app.screen, Help)
+            await app.refresh_snapshot()
+            assert details[-1] == "work_1"
+
+    asyncio.run(exercise())
+
+
+def test_overview_y_ignored_when_workers_focused():
+    async def exercise() -> None:
+        transport = FixtureTransport()
+        app = DarkFactoryApp(transport, "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("tab", "y")
+            assert not transport.commands
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("width", [80, 100, 120])
+def test_issue_keybar_keeps_decision_keys_visible_at_100_cols(width):
+    async def exercise() -> None:
+        app = DarkFactoryApp(FixtureTransport(), "greg")
+        async with app.run_test(size=(width, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            keybar = app.screen.query_one("#keybar")
+            assert "y" in keybar.left.plain and "n" in keybar.left.plain
+
+    asyncio.run(exercise())
+
+
+def test_help_modal_has_8_tabs_vertical_scroll_and_q_dismiss():
+    from textual.widgets import Static
+
+    async def exercise() -> None:
+        app = DarkFactoryApp(FixtureTransport(), "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("question_mark")
+            await pilot.pause()
+            assert isinstance(app.screen, Help)
+            assert app.screen.query(VerticalScroll)
+            from io import StringIO
+
+            from rich.console import Console
+
+            buf = StringIO()
+            console = Console(file=buf, width=120, force_terminal=False)
+            for w in app.screen.query(Static):
+                console.print(w.content)
+            assert "1–8" in buf.getvalue()
+            await pilot.press("q")
+            await pilot.pause()
+            assert not isinstance(app.screen, Help)
+
+    asyncio.run(exercise())
+
+
+def test_releases_screen_detail_is_scrollable():
+    async def exercise() -> None:
+        app = DarkFactoryApp(FixtureTransport(), "greg")
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("L")
+            await pilot.pause()
+            assert isinstance(app.screen, ReleasesScreen)
+            scroll = app.screen.query_one("#release-detail-scroll", VerticalScroll)
+            assert scroll.query_one("#release-detail")
+
+    asyncio.run(exercise())
 
 
 def test_issue_screen_reads_outside_reviews_before_accepting():
