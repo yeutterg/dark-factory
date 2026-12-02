@@ -6,6 +6,7 @@ import json
 import sys
 
 TOOLS = {
+    "work_next": ("work-next", ("work_item_id",)),
     "work_routes": ("work-routes", ()),
     "work_start": ("work-start", ("repo", "number", "title", "body", "execution_mode")),
     "work_plan": (
@@ -18,6 +19,27 @@ TOOLS = {
     "work_wait": ("work-wait", ("work_item_id", "until_states", "timeout_seconds")),
     "work_review_bundle": ("work-review-bundle", ("work_item_id",)),
     "work_feedback": ("work-feedback", ("work_item_id", "findings")),
+}
+
+DESCRIPTIONS = {
+    "work_next": (
+        "Start here: inspect configured repos/active work and return the exact "
+        "next tool to call and what is missing (work_item_id is optional)."
+    ),
+    "work_routes": "List approved stage routes for this Dark Factory controller.",
+    "work_start": (
+        "Start (or find) a work item for a target-repo issue. Pass only "
+        "target-repo-scoped issue text (never external orchestrator notes)."
+    ),
+    "work_plan": (
+        "Submit a plan draft or ask the factory planner to draft one for work_item_id."
+    ),
+    "work_checkout": "Get a factory-owned worktree for an approved external-mode work item.",
+    "work_submit": "Submit worktree changes as an immutable candidate for verification.",
+    "work_status": "Show current work item stage, blockers, and next_step guidance.",
+    "work_wait": "Wait (up to 20s per call) for a work item to reach a target state.",
+    "work_review_bundle": "Fetch the commit-bound diff and verification bundle for review.",
+    "work_feedback": "Submit structured review findings for bounded remediation.",
 }
 
 SCHEMAS = {
@@ -47,7 +69,9 @@ def definitions():
     return [
         {
             "name": name,
-            "description": f"Dark Factory contributor operation {command}",
+            "description": DESCRIPTIONS.get(
+                name, f"Dark Factory contributor operation {command}"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {key: SCHEMAS[key] for key in params},

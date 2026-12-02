@@ -25,10 +25,19 @@ def inspect_configuration(cfg):
 
     # No Store/Controller: do not create, lock, migrate, recover or read live state.
     for repo, source in cfg.sources.items():
-        check(
-            "source:" + repo,
-            lambda s=source: {"commit": pin(Path(s["path"]), s["revision"])},
-        )
+
+        def _check_source(s=source):
+            path = Path(s["path"])
+            if s.get("remote") and not path.exists():
+                return {
+                    "remote": s["remote"],
+                    "revision": s["revision"],
+                    "mirror_present": False,
+                    "note": "remote mirror will be cloned automatically on first run",
+                }
+            return {"commit": pin(path, s["revision"])}
+
+        check("source:" + repo, _check_source)
     for name, command in cfg.commands.items():
 
         def executable(command=command):

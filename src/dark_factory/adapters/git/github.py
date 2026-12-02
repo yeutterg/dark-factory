@@ -17,6 +17,11 @@ from dark_factory.contracts import ContractError, validate_request
 from dark_factory.runner import CommandRunner
 
 
+def default_remote_url(repo: str) -> str:
+    """Default HTTPS clone URL for a GitHub repository in owner/name form."""
+    return f"https://github.com/{repo}.git"
+
+
 def api(path, method="GET", payload=None):
     argv = ["gh", "api", "--method", method, path]
     if payload is not None:

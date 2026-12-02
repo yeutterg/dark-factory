@@ -88,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_init_profile.add_argument("repo", help="Target repository in owner/name format")
     p_init_profile.add_argument("--checkout", type=Path, default=None)
+    p_init_profile.add_argument("--remote", default="")
     p_init_profile.add_argument("--output", type=Path, default=None)
     p_init_profile.add_argument("--state-dir", type=Path, default=None)
     p_init_profile.add_argument("--port", type=int, default=8745)
@@ -233,6 +234,12 @@ def build_parser() -> argparse.ArgumentParser:
         p_w.add_argument("--actor", default="contributor")
         if name == "work-submit":
             p_w.add_argument("--bundle", type=Path)
+    p_wn = sub.add_parser(
+        "work-next",
+        help="Show the exact next step and what is missing for a work item (or overall)",
+    )
+    p_wn.add_argument("work_item_id", nargs="?", default=None)
+    p_wn.add_argument("--actor", default="contributor")
     p_ww = sub.add_parser("work-wait", help="Wait for a root to reach a target state")
     p_ww.add_argument("work_item_id")
     p_ww.add_argument("--until-states", nargs="+", default=None)
@@ -414,6 +421,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if getattr(args, "config", None) and args.cmd not in {"mcp", "init-profile"}:
+        from dark_factory.config import load_sibling_tokens
+
+        load_sibling_tokens(args.config)
     if args.cmd == "definition-validate":
         from dark_factory.adapters.definition.warp import (
             load_definition,
@@ -459,6 +470,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         result = init_profile(
             args.repo,
             checkout_path=args.checkout,
+            remote_url=args.remote,
             output_path=args.output,
             state_dir=args.state_dir,
             api_port=args.port,
@@ -473,16 +485,15 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "mcp":
         if not args.config:
             raise ConfigError("--config is required for mcp")
+        from dark_factory.config import load_contributor_token
         from dark_factory.mcp import serve as serve_mcp
         from dark_factory.ui.transport import RemoteTransport
 
         endpoint = args.api_url or os.environ.get("DARK_FACTORY_URL")
         if not endpoint:
             endpoint = load_operator_endpoint(args.config)
-        cfg = load_config(args.config)
-        if not cfg.contributor_token:
-            raise ConfigError("mcp requires a configured contributor token")
-        serve_mcp(RemoteTransport(endpoint, cfg.contributor_token), args.actor)
+        token = load_contributor_token(args.config)
+        serve_mcp(RemoteTransport(endpoint, token), args.actor)
         return 0
     if args.cmd in {"execution-worker", "runner"}:
         import tomllib

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dark_factory.adapters.env import linux_bwrap
+from dark_factory.adapters.git.github import default_remote_url
 
 _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     "codex": {
@@ -109,7 +112,8 @@ def _toml_list(items: list[str]) -> str:
 def build_profile_toml(
     repo: str,
     *,
-    checkout_path: Path,
+    checkout_path: Path | None = None,
+    remote_url: str = "",
     state_dir: Path,
     api_port: int = 8745,
     backend: str = "",
@@ -120,6 +124,13 @@ def build_profile_toml(
     """Render a validated per-repository factory.toml string and summary metadata."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("repo must be in owner/name format")
+    if checkout_path is not None and remote_url:
+        raise ValueError("specify at most one of checkout_path or remote_url")
+    resolved_remote = (
+        ""
+        if checkout_path is not None
+        else (remote_url.strip() or default_remote_url(repo))
+    )
 
     slug = _safe_slug(repo)
     project_id = re.sub(r"[^a-z0-9-]+", "-", repo.lower()).strip("-")[:48] or "factory"
@@ -213,7 +224,11 @@ def build_profile_toml(
         "enabled = false",
         "",
         f"[sources.{_toml_str(repo)}]",
-        f"path = {_toml_str(str(checkout_path))}",
+        (
+            f"path = {_toml_str(str(checkout_path))}"
+            if checkout_path is not None
+            else f"remote = {_toml_str(resolved_remote)}"
+        ),
         'revision = "main"',
         f"allowed_paths = {_toml_list(writable)}",
         'protected_paths = ["factory", ".github", ".factory-skill"]',
@@ -287,6 +302,8 @@ def build_profile_toml(
     meta = {
         "repo": repo,
         "slug": slug,
+        "source_mode": "local" if checkout_path is not None else "remote",
+        "remote": resolved_remote,
         "backend": chosen_backend,
         "rex_session": rex_session,
         "harness": chosen_harness,
@@ -298,10 +315,31 @@ def build_profile_toml(
     return "\n".join(lines), meta
 
 
+def _write_tokens_file(
+    tokens_path: Path, worker_token_env: str, *, force: bool
+) -> Path:
+    """Create a mode-0600 internal handshake tokens file if absent."""
+    if tokens_path.exists() and not force:
+        return tokens_path
+    tokens_path.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        "# Auto-generated local Dark Factory handshake tokens (never commit).\n"
+        f"DF_OPERATOR_TOKEN={secrets.token_hex(24)}\n"
+        f"DF_CONTRIBUTOR_TOKEN={secrets.token_hex(24)}\n"
+        f"{worker_token_env}={secrets.token_hex(24)}\n"
+    )
+    fd = os.open(tokens_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fp:
+        fp.write(body)
+    os.chmod(tokens_path, 0o600)
+    return tokens_path
+
+
 def init_profile(
     repo: str,
     *,
     checkout_path: Path | None = None,
+    remote_url: str = "",
     output_path: Path | None = None,
     state_dir: Path | None = None,
     api_port: int = 8745,
@@ -311,13 +349,11 @@ def init_profile(
     allowed_paths: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Write an isolated factory.toml with strong defaults and return MCP setup info."""
+    """Write an isolated factory.toml + mode-0600 tokens.env with strong defaults."""
     slug = _safe_slug(repo)
     repo_name = repo.split("/", 1)[1] if "/" in repo else slug
     resolved_checkout = (
-        Path(checkout_path).expanduser().resolve()
-        if checkout_path
-        else (Path.home() / "Work" / "df-checkouts" / repo_name).resolve()
+        Path(checkout_path).expanduser().resolve() if checkout_path else None
     )
     resolved_state = (
         Path(state_dir).expanduser().resolve()
@@ -338,6 +374,7 @@ def init_profile(
     content, meta = build_profile_toml(
         repo,
         checkout_path=resolved_checkout,
+        remote_url=remote_url,
         state_dir=resolved_state,
         api_port=api_port,
         backend=backend,
@@ -347,6 +384,11 @@ def init_profile(
     )
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(content, encoding="utf-8")
+    tokens_path = _write_tokens_file(
+        resolved_output.parent / "tokens.env",
+        str(meta["worker_token_env"]),
+        force=force,
+    )
 
     df_bin = str((Path(sys.executable).parent / "dark-factory").resolve())
     if not Path(df_bin).exists():
@@ -362,16 +404,14 @@ def init_profile(
                     "--actor",
                     "contributor:restful-orchestrator",
                 ],
-                "env": {
-                    "DF_CONTRIBUTOR_TOKEN": "${DF_CONTRIBUTOR_TOKEN}",
-                },
             }
         }
     }
     return {
         **meta,
         "profile_path": str(resolved_output),
-        "checkout_path": str(resolved_checkout),
+        "tokens_file": str(tokens_path),
+        "checkout_path": str(resolved_checkout) if resolved_checkout else None,
         "state_dir": str(resolved_state),
         "mcp_server_config": mcp_config,
     }

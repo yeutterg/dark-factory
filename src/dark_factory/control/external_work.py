@@ -376,13 +376,33 @@ class ExternalWorkMixin(ControllerCore):
         )
         external = self._external(wid, root) if root["snapshot_json"] else {}
         review_phase = external.get("review_phase")
+        awaiting_submission = bool(
+            ext
+            and mode == "external"
+            and not self.store.one(
+                "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0",
+                (wid,),
+            )
+        )
+        ready_for_review = (
+            root["status"] == "awaiting_review" and review_phase != "pending"
+        )
+        has_worktree = bool(ext and ext["worktree"])
+        next_step = self._compute_next_step(
+            status=root["status"],
+            execution_mode=mode,
+            ready_for_review=ready_for_review,
+            review_phase=review_phase,
+            awaiting_submission=awaiting_submission,
+            has_worktree=has_worktree,
+        )
         return {
             "work_item_id": wid,
             "status": root["status"],
-            "ready_for_review": root["status"] == "awaiting_review"
-            and review_phase != "pending",
+            "ready_for_review": ready_for_review,
             "stage": root["presentation_stage"],
             "next": view.get("next_action"),
+            "next_step": next_step,
             "candidate": candidate.get("commit"),
             "pull_request": self._created_pr(wid, root["repo"]),
             "contributor": ext["actor"] if ext else None,
@@ -393,13 +413,171 @@ class ExternalWorkMixin(ControllerCore):
             "review_phase": review_phase,
             "outstanding_reviewers": external.get("outstanding_reviewers", []),
             "open_findings": external.get("unresolved_findings", []),
-            "awaiting_submission": bool(
-                ext
-                and mode == "external"
-                and not self.store.one(
-                    "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0",
-                    (wid,),
-                )
+            "awaiting_submission": awaiting_submission,
+        }
+
+    @staticmethod
+    def _compute_next_step(
+        *,
+        status: str,
+        execution_mode: str,
+        ready_for_review: bool,
+        review_phase: str | None,
+        awaiting_submission: bool,
+        has_worktree: bool,
+    ) -> dict[str, object]:
+        if status == "selected":
+            return {
+                "who_acts": "mcp",
+                "next_tool": "work_plan",
+                "missing": ["plan draft or planning request"],
+                "guidance": (
+                    "Call work_plan to submit a plan draft or ask the factory "
+                    "planner to draft one."
+                ),
+            }
+        if status == "planning":
+            return {
+                "who_acts": "worker",
+                "next_tool": "work_wait",
+                "missing": ["factory planner and critic completion"],
+                "guidance": (
+                    "Factory is drafting and critiquing the plan. Call work_wait "
+                    "until awaiting_approval."
+                ),
+            }
+        if status == "awaiting_approval":
+            return {
+                "who_acts": "human",
+                "next_tool": "work_wait",
+                "missing": ["human plan approval"],
+                "guidance": (
+                    "Waiting for an operator to approve the plan in the TUI, "
+                    "Web UI, or CLI. Poll with work_wait."
+                ),
+            }
+        if status in {"approved", "running"}:
+            if awaiting_submission:
+                tool = "work_submit" if has_worktree else "work_checkout"
+                return {
+                    "who_acts": "mcp",
+                    "next_tool": tool,
+                    "missing": ["candidate code submission"],
+                    "guidance": (
+                        "Edit inside the checked-out worktree and call work_submit."
+                        if has_worktree
+                        else "Call work_checkout to get the factory-owned worktree, "
+                        "make changes within allowed_paths, then call work_submit."
+                    ),
+                }
+            return {
+                "who_acts": "worker",
+                "next_tool": "work_wait",
+                "missing": [
+                    "implementation, verification checks, and independent review"
+                ],
+                "guidance": (
+                    "Factory worker is executing the approved plan. Call work_wait "
+                    "until ready_for_review."
+                ),
+            }
+        if status == "awaiting_review":
+            if ready_for_review:
+                return {
+                    "who_acts": "mcp",
+                    "next_tool": "work_review_bundle",
+                    "missing": ["review inspection and human acceptance"],
+                    "guidance": (
+                        "Candidate is ready for review. Call work_review_bundle to "
+                        "inspect the diff and checks, submit work_feedback if fixes "
+                        "are needed, or wait for human acceptance."
+                    ),
+                }
+            return {
+                "who_acts": "worker",
+                "next_tool": "work_wait",
+                "missing": ["external review checks"],
+                "guidance": (
+                    f"Waiting on external review ({review_phase or 'pending'}). "
+                    "Call work_wait."
+                ),
+            }
+        if status == "interrupted":
+            return {
+                "who_acts": "human",
+                "next_tool": "work_wait",
+                "missing": ["human decision to continue, intervene, or stop"],
+                "guidance": (
+                    "Run is paused for operator attention. An operator can run "
+                    "continue-work, intervene, or stop-work."
+                ),
+            }
+        if status == "accepted":
+            return {
+                "who_acts": "done",
+                "next_tool": None,
+                "missing": [],
+                "guidance": "Work item is accepted and complete.",
+            }
+        return {
+            "who_acts": "done",
+            "next_tool": None,
+            "missing": [],
+            "guidance": f"Work item ended in terminal state '{status}'.",
+        }
+
+    def work_next(self, wid=None, actor=None):
+        """Self-guiding status helper: reports the exact next step and what is missing."""
+        if wid:
+            status = self.work_status(wid, actor)
+            return {
+                "work_item_id": wid,
+                "status": status["status"],
+                "execution_mode": status["execution_mode"],
+                "ready_for_review": status["ready_for_review"],
+                **status["next_step"],
+            }
+        rows = self.store.query(
+            """SELECT e.root_id,w.repo,w.title,w.status
+               FROM external_work e JOIN work_items w ON w.id=e.root_id
+               WHERE (? IS NULL OR e.actor=?)
+                 AND w.status NOT IN ('accepted','failed','rejected','cancelled')
+               ORDER BY e.created_at DESC LIMIT 10""",
+            (actor, actor),
+        )
+        active = []
+        for row in rows:
+            st = self.work_status(row["root_id"], actor)
+            active.append(
+                {
+                    "work_item_id": row["root_id"],
+                    "repo": row["repo"],
+                    "title": row["title"],
+                    "status": st["status"],
+                    **st["next_step"],
+                }
+            )
+        if active:
+            top = active[0]
+            return {
+                "configured_repositories": list(self.cfg.repositories),
+                "active_work_items": active,
+                "work_item_id": top["work_item_id"],
+                "who_acts": top["who_acts"],
+                "next_tool": top["next_tool"],
+                "missing": top["missing"],
+                "guidance": top["guidance"],
+            }
+        return {
+            "configured_repositories": list(self.cfg.repositories),
+            "active_work_items": [],
+            "work_item_id": None,
+            "who_acts": "mcp",
+            "next_tool": "work_start",
+            "missing": ["active work item"],
+            "guidance": (
+                "No active work item. Call work_start with repo, issue number, "
+                "title, body, and execution_mode='factory' to begin."
             ),
         }
 

@@ -425,6 +425,58 @@ def load_config(path: str | os.PathLike[str]) -> FactoryConfig:
     return parse_toml_bytes(source.read_bytes(), source)
 
 
+def load_sibling_tokens(
+    path: str | os.PathLike[str], *, allow_keys: set[str] | None = None
+) -> dict[str, str]:
+    """Load auto-generated local handshake tokens from a sibling tokens.env file.
+
+    Never overwrites variables already present in ``os.environ`` and ignores
+    missing or symlinked files. When ``allow_keys`` is provided (e.g. for the
+    contributor-scoped MCP server), only those exact keys are loaded.
+    """
+    tokens_file = Path(path).resolve().parent / "tokens.env"
+    if not tokens_file.is_file() or tokens_file.is_symlink():
+        return {}
+    loaded: dict[str, str] = {}
+    for raw_line in tokens_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key or not value:
+            continue
+        if allow_keys is not None and key not in allow_keys:
+            continue
+        if key not in os.environ:
+            os.environ[key] = value
+            loaded[key] = value
+    return loaded
+
+
+def load_contributor_token(path: str | os.PathLike[str]) -> str:
+    """Read ONLY the contributor credential needed by the stdio MCP bridge."""
+    source = Path(path).resolve()
+    if not source.is_file():
+        raise ConfigError(f"configuration file not found: {source}")
+    try:
+        raw = tomllib.loads(source.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ConfigError(f"invalid TOML: {exc}") from exc
+    runtime = raw.get("runtime")
+    if not isinstance(runtime, dict):
+        raise ConfigError("runtime must be a table")
+    reference = runtime.get("contributor_token_env")
+    if not isinstance(reference, str) or not reference.strip():
+        raise ConfigError("mcp requires a configured runtime.contributor_token_env")
+    load_sibling_tokens(source, allow_keys={reference})
+    token = secret(reference)
+    if not token:
+        raise ConfigError("mcp requires a configured contributor token")
+    return token
+
+
 def load_operator_token(path: str | os.PathLike[str]) -> str:
     """Read only the operator credential needed by a remote CLI or TUI.
 
@@ -985,8 +1037,8 @@ def _validate_improvement(
             raise ConfigError(
                 "improvement.repository cannot be the running installation; use a separate checkout"
             )
-        if state_dir.resolve().is_relative_to(path) or path.is_relative_to(
-            state_dir.resolve()
+        if state_dir.resolve().is_relative_to(path) or (
+            not target.get("remote") and path.is_relative_to(state_dir.resolve())
         ):
             raise ConfigError(
                 "improvement.repository cannot contain the controller state directory"

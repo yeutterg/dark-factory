@@ -271,6 +271,13 @@ COMMANDS: dict[str, OperatorCommand] = {
             contributor=True,
         ),
         OperatorCommand(
+            "work-next",
+            lambda c, p, a: c.work_next(p.get("work_item_id"), a),
+            ("work_item_id",),
+            render=_pretty,
+            contributor=True,
+        ),
+        OperatorCommand(
             "work-wait",
             lambda c, p, a: c.work_wait(
                 p["work_item_id"],
