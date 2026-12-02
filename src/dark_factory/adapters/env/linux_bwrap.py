@@ -47,6 +47,32 @@ def _limits(policy: dict) -> dict[str, int]:
     return values
 
 
+def _uid_thread_count() -> int:
+    """Count total active threads owned by the current UID (RLIMIT_NPROC is per-UID on Linux)."""
+    uid_prefix = f"Uid:\t{os.getuid()}\t"
+    total = 0
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                text = (entry / "status").read_text()
+            except OSError:
+                continue
+            if uid_prefix not in text:
+                continue
+            for line in text.splitlines():
+                if line.startswith("Threads:"):
+                    try:
+                        total += int(line.split(":", 1)[1].strip())
+                    except ValueError:
+                        total += 1
+                    break
+    except OSError:
+        return 1
+    return max(1, total)
+
+
 def apply_limits(policy: dict) -> None:
     """Process limits for everything the sandbox starts.
 
@@ -56,7 +82,15 @@ def apply_limits(policy: dict) -> None:
     address-space cap would break the V8 and Go runtimes these CLIs use.
     """
     limits = _limits(policy)
-    resource.setrlimit(resource.RLIMIT_NPROC, (limits["pids"], limits["pids"]))
+    threads = _uid_thread_count()
+    _, hard_limit = resource.getrlimit(resource.RLIMIT_NPROC)
+    desired = threads + limits["pids"]
+    if hard_limit != resource.RLIM_INFINITY:
+        desired = min(desired, hard_limit)
+    nproc_limit = max(desired, limits["pids"])
+    if hard_limit != resource.RLIM_INFINITY:
+        nproc_limit = min(nproc_limit, hard_limit)
+    resource.setrlimit(resource.RLIMIT_NPROC, (nproc_limit, nproc_limit))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
@@ -69,8 +103,13 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
         or runtime.is_relative_to(workspace)
     ):
         raise ValueError("workspace and runtime must be separate")
-    if not command or not all(isinstance(item, str) and item for item in command):
-        raise ValueError("sandbox command is required")
+    if (
+        not command
+        or not isinstance(command[0], str)
+        or not command[0]
+        or not all(isinstance(item, str) for item in command[1:])
+    ):
+        raise ValueError("sandbox command executable must be a non-empty string")
 
     self_sandbox = policy.get("self_sandbox_binaries", [])
     if not isinstance(self_sandbox, list) or not all(
@@ -117,6 +156,10 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
         argv.append("--unshare-net")
     elif policy.get("network") is not True:
         raise ValueError("network policy must be boolean")
+    else:
+        resolv_conf = Path("/etc/resolv.conf").resolve()
+        if resolv_conf.is_relative_to("/run") and resolv_conf.exists():
+            argv += ["--ro-bind", str(resolv_conf), str(resolv_conf)]
 
     for system_path in ("/usr", "/etc"):
         if Path(system_path).is_dir():
@@ -164,6 +207,30 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
         if not item_path.is_file():
             raise ValueError("immutable runtime input must exist")
         argv += ["--ro-bind", str(item_path), str(item_path)]
+    executable = Path(command[0])
+    if executable.is_absolute():
+        covered_roots = (Path("/usr"), Path("/etc"), workspace, runtime)
+        extra_roots: list[Path] = []
+        # Check the un-resolved executable first (e.g. .venv/bin/python symlink -> /usr/bin/python3).
+        if (
+            executable.parent.name == "bin"
+            and (executable.parent.parent / "pyvenv.cfg").is_file()
+        ):
+            venv_root = executable.parent.parent.resolve()
+            if not any(venv_root.is_relative_to(root) for root in covered_roots):
+                extra_roots.append(venv_root)
+        resolved_executable = executable.resolve()
+        if not any(resolved_executable.is_relative_to(root) for root in covered_roots):
+            parent = resolved_executable.parent
+            install_root = (
+                parent.parent
+                if parent.name == "bin" and (parent.parent / "pyvenv.cfg").is_file()
+                else parent
+            )
+            if install_root.exists() and install_root not in extra_roots:
+                extra_roots.append(install_root)
+        for root_dir in extra_roots:
+            argv += ["--ro-bind", str(root_dir), str(root_dir)]
     argv += ["--cap-drop", "ALL", "--chdir", str(workspace), "--", *command]
     return argv
 

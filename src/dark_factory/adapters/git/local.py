@@ -107,7 +107,20 @@ def capture(
     limits: dict | None = None,
 ) -> dict:
     # Capture all files, including ignored files: unknown generated output is not silently lost.
-    git(workspace, "add", "--all", "--force", ".")
+    git(
+        workspace,
+        "add",
+        "--all",
+        "--force",
+        "--",
+        ".",
+        ":!**/__pycache__/**",
+        ":!*.pyc",
+        ":!*.pyo",
+        ":!.pytest_cache/**",
+        ":!.mypy_cache/**",
+        ":!.ruff_cache/**",
+    )
     names = git(workspace, "diff", "--cached", "--name-only", "-z", base).split("\0")
     names = [name for name in names if name]
     flags = [

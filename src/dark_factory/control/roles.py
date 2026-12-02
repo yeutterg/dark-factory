@@ -96,6 +96,9 @@ def parse_role(kind, output, snapshot, proposal=None):
                 ("manual_gates", snapshot["manual_acceptance"]),
             ):
                 values = criterion.get(key)
+                if values is None and key == "manual_gates" and not allowed:
+                    values = []
+                    criterion["manual_gates"] = values
                 if not isinstance(values, list) or not all(
                     isinstance(v, str) and v in allowed for v in values
                 ):

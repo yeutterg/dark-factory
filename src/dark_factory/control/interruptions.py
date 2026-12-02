@@ -346,8 +346,10 @@ class InterruptionMixin(ControllerCore):
         """A person resumes interrupted steps within the approved limits."""
         root, rows = self._asked(wid)
         self._require_human(actor, root)
+        resumed_kinds = []
         for row in rows:
             job = self.store.one("SELECT * FROM jobs WHERE id=?", (row["job_id"],))
+            resumed_kinds.append(job["kind"])
             blockers = self._resume_blockers(root, job)
             if blockers:
                 raise ControllerError("cannot resume: " + "; ".join(blockers))
@@ -355,7 +357,13 @@ class InterruptionMixin(ControllerCore):
             self.store.execute(
                 "UPDATE jobs SET status='ready' WHERE id=?", (job["id"],)
             )
-        self.store.execute("UPDATE work_items SET status='running' WHERE id=?", (wid,))
+        status = (
+            "planning"
+            if not root["approved_digest"]
+            and all(kind in {"plan", "critique"} for kind in resumed_kinds)
+            else "running"
+        )
+        self.store.execute("UPDATE work_items SET status=? WHERE id=?", (status, wid))
         self._packet(wid)
         self.reconcile_continuations()
 

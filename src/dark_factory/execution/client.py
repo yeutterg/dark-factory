@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import (
     HTTPRedirectHandler,
@@ -45,6 +46,19 @@ def write_json_atomic(path, value):
 STDERR_TAIL_BYTES = 2000
 PREFLIGHT_SECONDS = 300
 MAX_RETAINED_FENCED_ATTEMPTS = 20
+
+
+def _http_error_message(exc: HTTPError) -> str:
+    response = getattr(exc, "response", exc)
+    try:
+        body = response.read(301)
+        if isinstance(body, bytes):
+            body = body.decode("utf-8", errors="replace")
+        body = str(body)[:300]
+    except Exception:
+        body = ""
+    message = f"HTTP {exc.code}: {exc.reason}"
+    return f"{message}; response body: {body}" if body else message
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -119,8 +133,13 @@ class WorkerClient:
                 "Authorization": "Bearer " + self.token,
             },
         )
-        with self.opener.open(request, timeout=120) as response:
-            raw = response.read(MAX_BYTES * 2 + 1)
+        try:
+            with self.opener.open(request, timeout=120) as response:
+                raw = response.read(MAX_BYTES * 2 + 1)
+        except HTTPError as exc:
+            raise HTTPError(
+                exc.url, exc.code, _http_error_message(exc), exc.hdrs, None
+            ) from exc
         if len(raw) > MAX_BYTES * 2:
             raise ValueError("response exceeds limit")
         result = json.loads(raw)
@@ -519,6 +538,15 @@ class WorkerClient:
             try:
                 ran = self.run_once()
                 failures = 0
+            except HTTPError as exc:
+                exc = RuntimeError(_http_error_message(exc))
+                failures += 1
+                if max_jobs and failures >= 5:
+                    raise exc
+                delay = min(60, 2 ** (failures - 1))
+                log({"worker_error": str(exc)[:500], "retry_in_seconds": delay})
+                sleep(delay)
+                continue
             except Exception as exc:
                 failures += 1
                 if max_jobs and failures >= 5:

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -989,12 +990,34 @@ class Worker:
                         if left <= 0:
                             raise RunnerTimeout("check step ran out of time")
                         began = time.monotonic()
+                        step_argv = list(argv)
+                        if (
+                            step_argv
+                            and step_argv[0] in {"python", "python3"}
+                            and (
+                                Path(sys.executable).parent.parent / "pyvenv.cfg"
+                            ).is_file()
+                        ):
+                            step_argv[0] = sys.executable
+                        step_env = {
+                            **env,
+                            "PYTHONDONTWRITEBYTECODE": "1",
+                            "FACTORY_STAGE": stage_name,
+                            "FACTORY_KIND": "change",
+                            "FACTORY_COMMIT": candidate["commit"],
+                            "FACTORY_OUT": str(out_dir),
+                            **cache_env,
+                        }
+                        if (
+                            prepared.workspace / "src"
+                        ).is_dir() and "PYTHONPATH" not in step_env:
+                            step_env["PYTHONPATH"] = str(prepared.workspace / "src")
                         code, stdout, stderr = CommandRunner(
                             prepared.workspace,
                             self.cfg.max_output_bytes,
                             backend=check_backend,
                         ).supervise(
-                            stage_prefix + argv,
+                            stage_prefix + step_argv,
                             b"",
                             max(
                                 1,
@@ -1005,14 +1028,7 @@ class Worker:
                                 ),
                             ),
                             prepared.workspace,
-                            {
-                                **env,
-                                "FACTORY_STAGE": stage_name,
-                                "FACTORY_KIND": "change",
-                                "FACTORY_COMMIT": candidate["commit"],
-                                "FACTORY_OUT": str(out_dir),
-                                **cache_env,
-                            },
+                            step_env,
                             should_stop=stopped,
                             on_start=on_start,
                             on_handle=on_check_handle,
@@ -1090,6 +1106,11 @@ class Worker:
                     left = remaining()
                     if left <= 0:
                         raise RunnerTimeout("check step ran out of time")
+                    check_env = {**env, "PYTHONDONTWRITEBYTECODE": "1"}
+                    if (
+                        prepared.workspace / "src"
+                    ).is_dir() and "PYTHONPATH" not in check_env:
+                        check_env["PYTHONPATH"] = str(prepared.workspace / "src")
                     code, stdout, stderr = CommandRunner(
                         prepared.workspace,
                         self.cfg.max_output_bytes,
@@ -1106,7 +1127,7 @@ class Worker:
                             ),
                         ),
                         prepared.workspace,
-                        env,
+                        check_env,
                         should_stop=stopped,
                         on_start=on_start,
                         on_handle=on_canonical_handle,

@@ -43,7 +43,7 @@ class HarnessAdapter:
         if not self.binary_key:
             return self.factory()
         binary = self.binary(cfg)
-        code, out, _ = CommandRunner(cfg.source_path.parent).supervise(
+        code, out, err = CommandRunner(cfg.source_path.parent).supervise(
             [*(prefix or []), binary, "--version"],
             b"",
             10,
@@ -51,7 +51,12 @@ class HarnessAdapter:
             env or dict(os.environ),
         )
         if code or out.decode().strip() != route["harness_version"]:
-            raise RuntimeError(f"{self.name} version differs from pinned route")
+            stdout_tail = out.decode("utf-8", errors="replace")[-300:]
+            stderr_tail = err.decode("utf-8", errors="replace")[-300:]
+            raise RuntimeError(
+                f"{self.name} version differs from pinned route: exit code {code}; "
+                f"stdout={stdout_tail!r}; stderr={stderr_tail!r}"
+            )
         return self.factory(binary)
 
     def scrub_credentials(self, runtime):

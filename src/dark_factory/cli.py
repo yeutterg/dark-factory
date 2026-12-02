@@ -560,6 +560,7 @@ def _dispatch(args: argparse.Namespace) -> int:
 
         from dark_factory.execution.client import WorkerClient
 
+        load_sibling_tokens(args.profile)
         data = tomllib.loads(args.profile.read_text())
         if set(data) - {
             "url",

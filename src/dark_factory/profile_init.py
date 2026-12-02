@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -41,7 +42,7 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "claude-code": {
         "binary": "claude",
-        "model": "claude-sonnet-4-5-20250929",
+        "model": "claude-sonnet-4-6",
         "account_kind": "subscription",
         "provider": "claude-subscription",
         "endpoint": "https://api.anthropic.com",
@@ -107,8 +108,35 @@ def _detect_version(binary: str, fallback: str) -> str:
 def _detect_harness_binary(harness: str) -> str:
     hname = normalize_harness_name(harness)
     binary_name = str(_HARNESS_DEFAULTS[hname]["binary"])
+    if hname == "codex":
+        bundled = Path("/usr/lib/chatgpt/resources/codex")
+        try:
+            info = bundled.stat()
+            if info.st_uid == 0 and bundled.is_file() and os.access(bundled, os.X_OK):
+                return str(bundled)
+        except OSError:
+            pass
     found = shutil.which(binary_name)
     if found:
+        if "mise" in found.lower():
+            try:
+                proc = subprocess.run(
+                    ["mise", "which", binary_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                candidate = Path(proc.stdout.strip())
+                if (
+                    proc.returncode == 0
+                    and candidate.is_absolute()
+                    and candidate.is_file()
+                    and os.access(candidate, os.X_OK)
+                ):
+                    return str(candidate.resolve())
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         return str(Path(found).resolve())
     return f"/usr/bin/{binary_name}"
 
@@ -517,7 +545,30 @@ def build_profile_toml(
     driver_path = Path(linux_bwrap.__file__).resolve()
     driver_sha = hashlib.sha256(driver_path.read_bytes()).hexdigest()
     writable = allowed_paths if allowed_paths else ["src", "tests"]
-    checks_cmd = check_argv if check_argv else ["pytest", "-q"]
+    if check_argv:
+        checks_cmd = check_argv
+    elif checkout_path is not None and (checkout_path / ".venv/bin/pytest").is_file():
+        checks_cmd = [str((checkout_path / ".venv/bin/pytest").resolve()), "-q"]
+    else:
+        sibling_pytest = Path(sys.executable).resolve().parent / "pytest"
+        checks_cmd = [
+            str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
+            "-q",
+        ]
+    protected = ["factory", ".github", ".factory-skill"]
+    if checkout_path is not None:
+        protected.extend(
+            name
+            for name in (
+                "pyproject.toml",
+                "pytest.ini",
+                "conftest.py",
+                "package.json",
+                "Cargo.toml",
+                "Makefile",
+            )
+            if (checkout_path / name).is_file()
+        )
 
     sandboxed_set = {normalize_harness_name(t) for t in (sandboxed_tools or [])}
     logins: dict[str, dict[str, str]] = {}
@@ -549,6 +600,9 @@ def build_profile_toml(
         "[labels]",
         'selected = "factory"',
         'iteration = "sprint"',
+        "",
+        "[operators]",
+        f"humans = {_toml_list([getpass.getuser()])}",
         "",
         "[geography_policy]",
         'blocked_regions = ["CN", "CHINA", "PRC"]',
@@ -615,8 +669,9 @@ def build_profile_toml(
         ),
         'revision = "main"',
         f"allowed_paths = {_toml_list(writable)}",
-        'protected_paths = ["factory", ".github", ".factory-skill"]',
+        f"protected_paths = {_toml_list(protected)}",
         'checks = ["repo-check"]',
+        "require_live_evidence = true",
         "",
         "[environments.local-bwrap]",
         'kind = "command"',
@@ -634,7 +689,8 @@ def build_profile_toml(
         "[workers.local-worker]",
         f"token_env = {_toml_str(worker_token_env)}",
         'environments = ["local-bwrap"]',
-        "lease_seconds = 120",
+        "lease_seconds = 300",
+        "max_load = 4.0",
         "",
         "[role_routes]",
     ]
@@ -672,11 +728,11 @@ def build_profile_toml(
     lines.extend(
         [
             "[commands.tracking]",
-            'argv = ["dark-factory", "adapter", "github-tracking"]',
+            f"argv = {_toml_list([sys.executable, '-m', 'dark_factory', 'adapter', 'github-tracking'])}",
             "timeout_seconds = 30",
             "",
             "[commands.code_host]",
-            'argv = ["dark-factory", "adapter", "github-codehost"]',
+            f"argv = {_toml_list([sys.executable, '-m', 'dark_factory', 'adapter', 'github-codehost'])}",
             "timeout_seconds = 30",
             "",
             "[commands.repo-check]",
@@ -689,6 +745,7 @@ def build_profile_toml(
     meta = {
         "repo": repo,
         "slug": slug,
+        "project_id": project_id,
         "source_mode": "local" if checkout_path is not None else "remote",
         "remote": resolved_remote,
         "backend": chosen_backend,
@@ -731,6 +788,32 @@ def _write_tokens_file(
         fp.write("\n".join(lines) + "\n")
     os.chmod(tokens_path, 0o600)
     return tokens_path
+
+
+def _worker_profile_toml(meta: dict[str, Any], state_dir: Path) -> str:
+    """Render the small outbound-worker profile without another TOML dependency."""
+    url = f"http://127.0.0.1:{meta['api_port']}"
+    lines = [
+        f"url = {_toml_str(url)}",
+        f"project_id = {_toml_str(meta['project_id'])}",
+        'worker_id = "local-worker"',
+        f"token_env = {_toml_str(meta['worker_token_env'])}",
+        f"state_dir = {_toml_str(str(state_dir))}",
+        "",
+    ]
+    for hname in sorted(meta["auth_envs"]):
+        hinfo = _HARNESS_DEFAULTS[hname]
+        account = f"{meta['slug']}-{hname}"
+        lines.extend(
+            [
+                f"[accounts.{_toml_str(account)}]",
+                f"provider = {_toml_str(hinfo['provider'])}",
+                f"account_kind = {_toml_str(hinfo['account_kind'])}",
+                f"auth_env = {_toml_str(meta['auth_envs'][hname])}",
+                "",
+            ]
+        )
+    return "\n".join(lines)
 
 
 def init_profile(
@@ -831,6 +914,10 @@ def init_profile(
     )
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(content, encoding="utf-8")
+    worker_profile_path = resolved_output.with_name("worker.toml")
+    worker_profile_path.write_text(
+        _worker_profile_toml(meta, resolved_state / "worker"), encoding="utf-8"
+    )
     tokens_path = _write_tokens_file(
         resolved_output.parent / "tokens.env",
         str(meta["worker_token_env"]),
@@ -859,6 +946,7 @@ def init_profile(
     return {
         **meta,
         "profile_path": str(resolved_output),
+        "worker_profile_path": str(worker_profile_path),
         "tokens_file": str(tokens_path),
         "checkout_path": str(resolved_checkout) if resolved_checkout else None,
         "state_dir": str(resolved_state),
