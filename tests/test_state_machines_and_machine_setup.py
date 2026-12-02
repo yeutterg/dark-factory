@@ -334,3 +334,49 @@ def test_cleanup_gaps_tar_gz_and_abandoned_releases_swept(tmp_path):
         assert swept["by_area"].get("external", 0) > 0
     finally:
         store.close()
+
+
+def test_init_machine_detects_installed_tools_and_login_status(tmp_path):
+    from dark_factory.profile_init import (
+        _check_claude_creds_file,
+        _check_codex_auth_file,
+        init_machine,
+    )
+
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    codex_file = home / ".codex" / "auth.json"
+    codex_file.write_text(
+        json.dumps(
+            {
+                "auth_mode": "chatgpt",
+                "tokens": {"access_token": "a", "refresh_token": "b", "id_token": "c"},
+            }
+        )
+    )
+    ok, _ = _check_codex_auth_file(codex_file)
+    assert ok is True
+
+    (home / ".claude").mkdir(parents=True)
+    claude_file = home / ".claude" / ".credentials.json"
+    claude_file.write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat01-valid"}})
+    )
+    ok_c, _ = _check_claude_creds_file(claude_file)
+    assert ok_c is True
+
+    # Expired Claude OAuth token is detected as not logged in.
+    claude_file.write_text(
+        json.dumps(
+            {"claudeAiOauth": {"accessToken": "sk-ant-oat01-old", "expiresAt": 1000}}
+        )
+    )
+    ok_exp, detail_exp = _check_claude_creds_file(claude_file)
+    assert ok_exp is False
+    assert "expired" in detail_exp
+
+    res = init_machine(output_path=tmp_path / "machine.toml", home=home, force=True)
+    assert "detected_tools" in res
+    assert "runtime_tools" in res
+    assert res["detected_tools"]["codex"]["logged_in"] is True
+    assert res["detected_tools"]["claude-code"]["logged_in"] is False

@@ -25,10 +25,41 @@ def default_remote_url(repo: str) -> str:
 
 
 def detect_cli_login() -> dict[str, str]:
-    """Detect whether the GitHub CLI binary is present on this host."""
+    """Detect whether the GitHub CLI binary is installed and logged in (no secrets exposed)."""
+    binary = shutil.which(CODE_HOST_CLI_TOOL)
+    if not binary:
+        return {
+            "kind": "gh-cli",
+            "installed": "false",
+            "logged_in": "false",
+            "detected": "false",
+            "detail": "not installed",
+        }
+    logged_in = False
+    detail = "installed, not logged in"
+    try:
+        proc = subprocess.run(
+            [binary, "auth", "status"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0:
+            logged_in = True
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            match = re.search(r"account\s+([A-Za-z0-9._-]+)", combined)
+            detail = (
+                f"logged in as {match.group(1)}" if match else "logged in via gh auth"
+            )
+    except (OSError, subprocess.TimeoutExpired):
+        detail = "installed (auth status check timed out)"
     return {
         "kind": "gh-cli",
-        "detected": "true" if shutil.which(CODE_HOST_CLI_TOOL) else "false",
+        "installed": "true",
+        "logged_in": "true" if logged_in else "false",
+        "detected": "true" if logged_in else "false",
+        "detail": detail,
     }
 
 

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -83,19 +85,22 @@ def _safe_slug(repo: str) -> str:
 
 
 def _detect_version(binary: str, fallback: str) -> str:
-    try:
-        proc = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        line = (proc.stdout or proc.stderr or "").strip().splitlines()
-        if line and line[0].strip():
-            return line[0].strip()[:80]
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    for flag in ("--version", "version"):
+        try:
+            proc = subprocess.run(
+                [binary, flag],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode != 0:
+                continue
+            line = (proc.stdout or proc.stderr or "").strip().splitlines()
+            if line and line[0].strip():
+                return line[0].strip()[:80]
+        except (OSError, subprocess.TimeoutExpired):
+            return fallback
     return fallback
 
 
@@ -128,33 +133,130 @@ def _detect_backend(preferred: str = "") -> str:
     return "direct"
 
 
+def _check_codex_auth_file(path: Path) -> tuple[bool, str]:
+    """Verify ~/.codex/auth.json has ChatGPT subscription tokens without exposing values."""
+    if not path.is_file():
+        return False, "auth.json missing"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if (
+            isinstance(data, dict)
+            and data.get("auth_mode") == "chatgpt"
+            and not data.get("OPENAI_API_KEY")
+            and isinstance(tokens, dict)
+            and all(
+                isinstance(tokens.get(k), str) and bool(tokens.get(k))
+                for k in ("access_token", "refresh_token", "id_token")
+            )
+        ):
+            return True, "chatgpt subscription auth.json"
+        return False, "auth.json present but not ChatGPT subscription auth"
+    except (OSError, json.JSONDecodeError, TypeError):
+        return False, "auth.json unreadable"
+
+
+def _check_claude_creds_file(path: Path) -> tuple[bool, str]:
+    """Verify ~/.claude/.credentials.json has a Claude OAuth token without exposing it."""
+    if not path.is_file():
+        return False, "credentials.json missing"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+        token = oauth.get("accessToken") if isinstance(oauth, dict) else None
+        if not isinstance(token, str) or not token.startswith("sk-ant-oat01-"):
+            return False, "credentials.json present without valid OAuth token"
+        expires_at = oauth.get("expiresAt") if isinstance(oauth, dict) else None
+        if isinstance(expires_at, (int, float)) and expires_at > 0:
+            # expiresAt is epoch milliseconds in Claude Code credentials.
+            exp_sec = expires_at / 1000.0 if expires_at > 1e12 else float(expires_at)
+            if exp_sec < time.time():
+                return False, "claude OAuth token expired (run `claude` to refresh)"
+        return True, "claude.ai subscription OAuth token"
+    except (OSError, json.JSONDecodeError, TypeError):
+        return False, "credentials.json unreadable"
+
+
+def _detect_runtime_tools() -> dict[str, dict[str, str]]:
+    """Detect supporting host runtime binaries (rex, herdr, bwrap, git)."""
+    out: dict[str, dict[str, str]] = {}
+    for binary in ("rex", "herdr", "bwrap", "git"):
+        found = shutil.which(binary)
+        out[binary] = {
+            "installed": "true" if found else "false",
+            "path": str(Path(found).resolve()) if found else "",
+            "version": _detect_version(binary, "") if found else "",
+        }
+    return out
+
+
 def _detect_host_login_bindings(home: Path | None = None) -> dict[str, dict[str, str]]:
-    """Detect existing host logins on this machine (metadata pointers only, no secrets read)."""
+    """Detect installed tools and live login status on this machine (no secrets exposed)."""
     root = (home or Path.home()).expanduser().resolve()
     codex_auth = root / ".codex" / "auth.json"
     claude_creds = root / ".claude" / ".credentials.json"
+    codex_bin = shutil.which("codex")
+    codex_ok, codex_detail = _check_codex_auth_file(codex_auth)
+    claude_bin = shutil.which("claude")
+    claude_ok, claude_detail = _check_claude_creds_file(claude_creds)
+    agy_bin = shutil.which("agy")
+    agy_ok = bool(os.environ.get("GEMINI_API_KEY"))
+    pi_bin = shutil.which("pi")
+    pi_ok = bool(os.environ.get("OPENAI_API_KEY"))
+    gh_info = detect_cli_login()
     return {
-        CODE_HOST_CLI_TOOL: detect_cli_login(),
+        CODE_HOST_CLI_TOOL: {
+            **gh_info,
+            "version": _detect_version(CODE_HOST_CLI_TOOL, "")
+            if gh_info.get("installed") == "true"
+            else "",
+        },
         "codex": {
             "kind": "file",
             "file": str(codex_auth),
-            "detected": "true" if codex_auth.is_file() else "false",
+            "installed": "true" if codex_bin else "false",
+            "logged_in": "true" if codex_ok else "false",
+            "detected": "true" if (codex_bin and codex_ok) else "false",
+            "version": _detect_version("codex", "") if codex_bin else "",
+            "detail": codex_detail if codex_bin else f"not installed ({codex_detail})",
         },
         "claude-code": {
             "kind": "json_file",
             "file": str(claude_creds),
             "json_path": "claudeAiOauth.accessToken",
-            "detected": "true" if claude_creds.is_file() else "false",
+            "installed": "true" if claude_bin else "false",
+            "logged_in": "true" if claude_ok else "false",
+            "detected": "true" if (claude_bin and claude_ok) else "false",
+            "version": _detect_version("claude", "") if claude_bin else "",
+            "detail": claude_detail
+            if claude_bin
+            else f"not installed ({claude_detail})",
         },
         "agy": {
             "kind": "env",
             "env": "GEMINI_API_KEY",
-            "detected": "true" if bool(os.environ.get("GEMINI_API_KEY")) else "false",
+            "installed": "true" if agy_bin else "false",
+            "logged_in": "true" if agy_ok else "false",
+            "detected": "true" if (agy_bin and agy_ok) else "false",
+            "version": _detect_version("agy", "") if agy_bin else "",
+            "detail": (
+                "GEMINI_API_KEY set"
+                if agy_ok
+                else ("installed, GEMINI_API_KEY unset" if agy_bin else "not installed")
+            ),
         },
         "pi": {
             "kind": "env",
             "env": "OPENAI_API_KEY",
-            "detected": "true" if bool(os.environ.get("OPENAI_API_KEY")) else "false",
+            "installed": "true" if pi_bin else "false",
+            "logged_in": "true" if pi_ok else "false",
+            "detected": "true" if (pi_bin and pi_ok) else "false",
+            "version": _detect_version("pi", "") if pi_bin else "",
+            "detail": (
+                "OPENAI_API_KEY set"
+                if pi_ok
+                else ("installed, OPENAI_API_KEY unset" if pi_bin else "not installed")
+            ),
         },
     }
 
@@ -238,8 +340,23 @@ def init_machine(
                 rex_session = sess
         for tool in TOOL_NAMES:
             default_mode = "sandboxed" if tool in sandboxed else "inherit"
+            status = detected[tool]
+            badge = (
+                "installed + logged in"
+                if status.get("installed") == "true"
+                and status.get("logged_in") == "true"
+                else (
+                    "installed, not logged in"
+                    if status.get("installed") == "true"
+                    else "not installed"
+                )
+            )
+            detail = status.get("detail", "")
             choice = (
-                input(f"Login mode for {tool} [inherit/sandboxed] ({default_mode}): ")
+                input(
+                    f"Login mode for {tool} ({badge}{'; ' + detail if detail else ''}) "
+                    f"[inherit/sandboxed] ({default_mode}): "
+                )
                 .strip()
                 .lower()
             )
@@ -286,11 +403,23 @@ def init_machine(
 
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text("\n".join(lines), encoding="utf-8")
+    detected_tools = {
+        tool: {
+            "installed": detected[tool].get("installed", "false") == "true",
+            "logged_in": detected[tool].get("logged_in", "false") == "true",
+            "version": detected[tool].get("version", ""),
+            "detail": detected[tool].get("detail", ""),
+            "mode": login_summary[tool]["mode"],
+        }
+        for tool in TOOL_NAMES
+    }
     return {
         "machine_path": str(resolved_output),
         "backend": chosen_backend,
         "rex_session": rex_session,
         "logins": login_summary,
+        "detected_tools": detected_tools,
+        "runtime_tools": _detect_runtime_tools(),
     }
 
 
