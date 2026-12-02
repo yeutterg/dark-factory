@@ -91,6 +91,8 @@ def test_init_profile_writes_rich_factory_and_worker_profiles(tmp_path, monkeypa
     assert worker["worker_id"] == "local-worker"
     assert worker["accounts"]
     assert factory["continuation"]["max_plan_revisions"] == 2
+    assert factory["budgets"]["planning_cents"] >= 900
+    assert factory["budgets"]["root_cents"] >= 2500
 
 
 def test_init_profile_multi_vendor_frontier_and_cheap_defaults(tmp_path, monkeypatch):
