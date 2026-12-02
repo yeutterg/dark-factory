@@ -8,7 +8,10 @@ import sys
 TOOLS = {
     "work_next": ("work-next", ("work_item_id",)),
     "work_routes": ("work-routes", ()),
-    "work_start": ("work-start", ("repo", "number", "title", "body", "execution_mode")),
+    "work_start": (
+        "work-start",
+        ("repo", "number", "title", "body", "execution_mode", "local"),
+    ),
     "work_plan": (
         "work-plan",
         ("work_item_id", "proposal", "execution_mode", "route_overrides"),
@@ -48,6 +51,7 @@ SCHEMAS = {
     "title": {"type": "string"},
     "body": {"type": "string"},
     "execution_mode": {"type": "string", "enum": ["external", "factory"]},
+    "local": {"type": "boolean"},
     "work_item_id": {"type": "string", "minLength": 1},
     "proposal": {"type": "object"},
     "route_overrides": {

@@ -42,7 +42,7 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "claude-code": {
         "binary": "claude",
-        "model": "claude-opus-4-8",
+        "model": "claude-opus-5-5",
         "account_kind": "subscription",
         "provider": "claude-subscription",
         "endpoint": "https://api.anthropic.com",
@@ -53,7 +53,13 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "agy": {
         "binary": "agy",
-        "model": "gemini-2.5-pro",
+        "model": "gemini-4-neon",
+        "role_models": {
+            "planner": "gemini-4-neon",
+            "critic": "gemini-4-neon",
+            "coder": "gemini-4-hydrogen",
+            "reviewer": "gemini-4-neon",
+        },
         "account_kind": "api",
         "provider": "google-gemini-api",
         "endpoint": "https://generativelanguage.googleapis.com",
@@ -61,14 +67,29 @@ _HARNESS_DEFAULTS: dict[str, dict[str, Any]] = {
         "version_fallback": "agy 1.0.0",
         "self_sandbox": False,
         "read_only": False,
+        "pricing": {
+            "gemini-4-neon": {
+                "input": 2.5,
+                "output": 15.0,
+                "cache_read": 0.25,
+                "cache_write": 0,
+            },
+            "gemini-4-hydrogen": {
+                "input": 0.5,
+                "output": 3.0,
+                "cache_read": 0.05,
+                "cache_write": 0,
+            },
+        },
+        "pricing_evidence": "Operator-configured Gemini API list pricing (USD per 1M tokens); verify current rates before live spend.",
     },
     "pi": {
         "binary": "pi",
-        "model": "gpt-4o",
+        "model": "deepseek/deepseek-4.1-flash",
         "account_kind": "api",
-        "provider": "openai",
-        "endpoint": "https://api.openai.com/v1",
-        "auth_env": "OPENAI_API_KEY",
+        "provider": "openrouter",
+        "endpoint": "https://openrouter.ai/api/v1",
+        "auth_env": "OPENROUTER_API_KEY",
         "version_fallback": "pi 1.0.0",
         "self_sandbox": False,
         "read_only": False,
@@ -230,7 +251,16 @@ def _detect_host_login_bindings(home: Path | None = None) -> dict[str, dict[str,
     agy_bin = shutil.which("agy")
     agy_ok = bool(os.environ.get("GEMINI_API_KEY"))
     pi_bin = shutil.which("pi")
-    pi_ok = bool(os.environ.get("OPENAI_API_KEY"))
+    pi_env = (
+        "OPENROUTER_API_KEY"
+        if os.environ.get("OPENROUTER_API_KEY")
+        else (
+            "OPENAI_API_KEY"
+            if os.environ.get("OPENAI_API_KEY")
+            else "OPENROUTER_API_KEY"
+        )
+    )
+    pi_ok = bool(os.environ.get(pi_env))
     gh_info = detect_cli_login()
     return {
         CODE_HOST_CLI_TOOL: {
@@ -275,15 +305,15 @@ def _detect_host_login_bindings(home: Path | None = None) -> dict[str, dict[str,
         },
         "pi": {
             "kind": "env",
-            "env": "OPENAI_API_KEY",
+            "env": pi_env,
             "installed": "true" if pi_bin else "false",
             "logged_in": "true" if pi_ok else "false",
             "detected": "true" if (pi_bin and pi_ok) else "false",
             "version": _detect_version("pi", "") if pi_bin else "",
             "detail": (
-                "OPENAI_API_KEY set"
+                f"{pi_env} set"
                 if pi_ok
-                else ("installed, OPENAI_API_KEY unset" if pi_bin else "not installed")
+                else (f"installed, {pi_env} unset" if pi_bin else "not installed")
             ),
         },
     }
@@ -625,6 +655,7 @@ def build_profile_toml(
         "[continuation]",
         "max_resumes = 2",
         "max_repairs = 1",
+        "max_plan_revisions = 2",
         "",
         "[[windows]]",
         'days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]',
@@ -703,29 +734,46 @@ def build_profile_toml(
     for role in ROLES:
         hname = resolved_roles[role]
         hinfo = _HARNESS_DEFAULTS[hname]
-        model = (role_models or {}).get(role) or str(hinfo["model"])
-        lines.extend(
-            [
-                f"[routes.{hname}-{role}]",
-                f"project_id = {_toml_str(project_id)}",
-                f"account_kind = {_toml_str(str(hinfo['account_kind']))}",
-                'environment = "local-bwrap"',
-                f"model = {_toml_str(model)}",
-                f"harness = {_toml_str(hname)}",
-                f"harness_version = {_toml_str(harness_versions[hname])}",
-                f"provider = {_toml_str(str(hinfo['provider']))}",
-                f"endpoint = {_toml_str(str(hinfo['endpoint']))}",
-                f"billing_account = {_toml_str(f'{slug}-{hname}')}",
-                'region = "US"',
-                'geography_evidence = "Operator-configured US workstation route."',
-                f"auth_env = {_toml_str(auth_envs[hname])}",
-                'evidence_kind = "live"',
-                f"role = {_toml_str(role)}",
-                'effort = "low"',
-                "max_cents = 300",
-                "",
-            ]
+        role_defaults = hinfo.get("role_models") or {}
+        model = (role_models or {}).get(role) or str(
+            role_defaults.get(role) or hinfo["model"]
         )
+        route_lines = [
+            f"[routes.{hname}-{role}]",
+            f"project_id = {_toml_str(project_id)}",
+            f"account_kind = {_toml_str(str(hinfo['account_kind']))}",
+            'environment = "local-bwrap"',
+            f"model = {_toml_str(model)}",
+            f"harness = {_toml_str(hname)}",
+            f"harness_version = {_toml_str(harness_versions[hname])}",
+            f"provider = {_toml_str(str(hinfo['provider']))}",
+            f"endpoint = {_toml_str(str(hinfo['endpoint']))}",
+            f"billing_account = {_toml_str(f'{slug}-{hname}')}",
+            'region = "US"',
+            'geography_evidence = "Operator-configured US workstation route."',
+            f"auth_env = {_toml_str(auth_envs[hname])}",
+            'evidence_kind = "live"',
+            f"role = {_toml_str(role)}",
+            "max_cents = 300",
+        ]
+        if hname in {"agy", "claude-code", "codex"}:
+            route_lines.append('effort = "low"')
+        pricing_map = hinfo.get("pricing")
+        if isinstance(pricing_map, dict) and pricing_map:
+            rates = pricing_map.get(model) or next(iter(pricing_map.values()))
+            route_lines.append(
+                "pricing = { "
+                + ", ".join(
+                    f"{k} = {rates[k]}"
+                    for k in ("input", "output", "cache_read", "cache_write")
+                )
+                + " }"
+            )
+            route_lines.append(
+                f"pricing_evidence = {_toml_str(str(hinfo.get('pricing_evidence') or ''))}"
+            )
+        route_lines.append("")
+        lines.extend(route_lines)
 
     lines.extend(
         [

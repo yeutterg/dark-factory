@@ -481,6 +481,24 @@ class ResultsMixin(ControllerCore):
                 intervened = bool(self.store.get_op(f"intervene:{attempt_id}", ""))
                 if intervened and not ok:
                     cause = "operator intervention: checkpointed for operator guidance"
+                critique_revision_eligible = bool(
+                    self.cfg.max_plan_revisions > 0
+                    and archive_digest
+                    and not timed_out
+                    and not cancelled
+                    and cost_cents <= json.loads(job["spec_json"])["budget_cents"]
+                    and job["kind"] == "critique"
+                    and parsed is not None
+                    and not parsed["passed"]
+                    and parsed["findings"]
+                    and root["plan_version"] <= self.cfg.max_plan_revisions
+                    and (root["spent_cents"] + cost_cents)
+                    < self.cfg.budgets["planning_cents"]
+                    and not self.store.one(
+                        "SELECT 1 FROM external_work WHERE root_id=? AND proposal_json IS NOT NULL",
+                        (root["id"],),
+                    )
+                )
                 if correctness_failure:
                     if not self._activate_repair(root["id"], job, attempt_id):
                         self._fail_root(root["id"], reason)
@@ -497,6 +515,21 @@ class ResultsMixin(ControllerCore):
                     self._record_interruption(root, job, attempt_id, cause, timed_out)
                 else:
                     self._fail_root(root["id"], reason)
+                    if critique_revision_eligible:
+                        try:
+                            self.start_planning(root["id"], "controller")
+                            self.store.audit(
+                                "controller",
+                                "plan.auto_revise",
+                                {
+                                    "work_item_id": root["id"],
+                                    "from_version": root["plan_version"],
+                                    "attempt_id": attempt_id,
+                                    "findings": parsed["findings"],
+                                },
+                            )
+                        except ControllerError:
+                            pass
         if not ok:
             # Unbind unresolved task instructions from the ended attempt so resumed
             # attempts receive them and accept() is never permanently blocked.

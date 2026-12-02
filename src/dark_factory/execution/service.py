@@ -78,25 +78,36 @@ class ExecutionService:
             },
         }
 
-    def _capacity_available(self, worker, capacity):
+    def _parse_capacity(self, worker, capacity):
+        """Validate capacity schema; returns (valid, available)."""
         settings = self.cfg.workers[worker]
         # Direct in-process callers and pre-capacity protocol clients retain the
         # controller-side slot guard. New runner clients always report pressure.
         if capacity is None:
-            return True
+            return True, True
         if not isinstance(capacity, dict):
-            return False
+            return False, False
         try:
             load = float(capacity["load"])
             free_gb = float(capacity["free_gb"])
             slots = int(capacity["slots"])
         except (KeyError, TypeError, ValueError):
-            return False
-        return (
-            0 <= load <= settings.get("max_load", 0.8)
-            and free_gb >= settings.get("min_free_gb", 2)
-            and 1 <= slots <= settings.get("max_parallel", 1)
+            return False, False
+        if (
+            not (load == load and free_gb == free_gb)
+            or load < 0
+            or free_gb < 0
+            or not (1 <= slots <= settings.get("max_parallel", 1))
+        ):
+            return False, False
+        available = load <= settings.get("max_load", 0.8) and free_gb >= settings.get(
+            "min_free_gb", 2
         )
+        return True, available
+
+    def _capacity_available(self, worker, capacity):
+        valid, available = self._parse_capacity(worker, capacity)
+        return valid and available
 
     def claim(self, worker, request_id, capacity=None):
         if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
@@ -110,19 +121,27 @@ class ExecutionService:
             self.ctrl.completeness_tick()
         with self.store.transaction():
             caps = self._capabilities(worker)
-            if not self._capacity_available(worker, capacity):
+            valid, available = self._parse_capacity(worker, capacity)
+            if not valid:
                 return None
-            # An authenticated worker polling for work is online even when no
-            # assignment is eligible. Preserve busy while an active lease owns
-            # it; _claim changes the flag atomically when it assigns work.
+            # An authenticated worker polling for work is online even when
+            # capacity-throttled or when no assignment is eligible. Record valid
+            # telemetry so operators can see why dispatch is paused.
             self.store.execute(
                 """INSERT INTO workers(id,capabilities,last_heartbeat,busy,telemetry_json)
                 VALUES (?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET
                 capabilities=excluded.capabilities,
                 last_heartbeat=excluded.last_heartbeat,
                 telemetry_json=excluded.telemetry_json""",
-                (worker, json.dumps(caps), now_iso(), json.dumps(capacity or {})),
+                (
+                    worker,
+                    json.dumps(caps),
+                    now_iso(),
+                    json.dumps(capacity or {}),
+                ),
             )
+            if not available:
+                return None
             previous = self.store.get_op(key, "")
             if previous:
                 row = self._owned(worker, previous)

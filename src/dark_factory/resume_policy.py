@@ -45,6 +45,12 @@ POLICY_MARKERS = (
     "live execution is not qualified",
 )
 
+_AUTH = re.compile(
+    r"oauth token revoked|failed to authenticate|authentication_error|"
+    r"invalid.?api.?key|token expired|\bunauthorized\b",
+    re.IGNORECASE,
+)
+
 _PROVIDER = re.compile(
     r"\b(429|5\d\d)\b|rate.?limit|overloaded|temporarily unavailable|"
     r"connection (reset|refused|closed)|econnreset|etimedout|network|"
@@ -72,7 +78,7 @@ def categorize(error: str, timed_out: bool) -> str:
         return "invalid_output"
     if text.startswith("archive failed"):
         return "archive"
-    if text.startswith("route credential unavailable"):
+    if text.startswith("route credential unavailable") or _AUTH.search(text):
         return "credentials"
     if _PROVIDER.search(text):
         return "provider"

@@ -37,6 +37,8 @@ BUDGET_DEFAULTS = {"root_cents": 1000, "planning_cents": 100, "account_cents": 1
 DEFAULT_MAX_REPAIRS = 0
 DEFAULT_MAX_RESUMES = 1
 MAX_RESUMES_LIMIT = 3
+DEFAULT_MAX_PLAN_REVISIONS = 0
+MAX_PLAN_REVISIONS_LIMIT = 5
 DEFAULT_DECIDER_CONFIDENCE = 0.8
 DEFAULT_TASK_SUPERVISOR_REQUESTS = 20
 DEFAULT_TASK_SUPERVISOR_INPUT_TOKENS = 4000
@@ -166,6 +168,12 @@ class FactoryConfig:
     @property
     def max_resumes(self) -> int:
         return self._table("continuation").get("max_resumes", DEFAULT_MAX_RESUMES)
+
+    @property
+    def max_plan_revisions(self) -> int:
+        return self._table("continuation").get(
+            "max_plan_revisions", DEFAULT_MAX_PLAN_REVISIONS
+        )
 
     @property
     def decider(self) -> dict[str, Any]:
@@ -1109,12 +1117,23 @@ def validate_raw(raw: dict[str, Any], source_path: Path, digest: str) -> Factory
     continuation = raw.get("continuation", {})
     if not isinstance(continuation, dict):
         raise ConfigError("continuation must be a table")
-    _fields(continuation, {"max_repairs", "max_resumes"}, "continuation")
+    _fields(
+        continuation,
+        {"max_repairs", "max_resumes", "max_plan_revisions"},
+        "continuation",
+    )
     if _integer(continuation, "max_repairs", DEFAULT_MAX_REPAIRS) > 1:
         raise ConfigError("at most one targeted correctness repair is supported")
     if _integer(continuation, "max_resumes", DEFAULT_MAX_RESUMES) > MAX_RESUMES_LIMIT:
         raise ConfigError(
             f"at most {MAX_RESUMES_LIMIT} automatic resumes per step are supported"
+        )
+    if (
+        _integer(continuation, "max_plan_revisions", DEFAULT_MAX_PLAN_REVISIONS)
+        > MAX_PLAN_REVISIONS_LIMIT
+    ):
+        raise ConfigError(
+            f"at most {MAX_PLAN_REVISIONS_LIMIT} automatic plan revisions are supported"
         )
     operators = raw.get("operators", {})
     if not isinstance(operators, dict):

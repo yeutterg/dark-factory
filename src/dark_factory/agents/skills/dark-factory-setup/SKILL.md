@@ -26,13 +26,28 @@ Use this skill when onboarding a repository to Dark Factory, connecting it via s
 2. **Generate an isolated per-repo profile + auto-generated `0600` `tokens.env`:**
    ```bash
    dark-factory init-profile <owner>/<repo>
-   # Or run the interactive wizard / customize per-role models & login overrides:
+   # Or run the interactive wizard / mix frontier planners + cheap or unlimited coders:
    dark-factory init-profile <owner>/<repo> --interactive
+   # Example A: Claude Opus 5.5 planner/critic/reviewer + GPT-5.6-sol coder (unlimited on ChatGPT Pro)
    dark-factory init-profile <owner>/<repo> \
      --planner-harness claude-code --critic-harness claude-code --reviewer-harness claude-code \
      --coder-harness codex --coder-model gpt-5.6-sol
+   # Example B: Gemini 4 Neon planner/critic/reviewer + Gemini 4 Hydrogen coder
+   dark-factory init-profile <owner>/<repo> \
+     --planner-harness agy --critic-harness agy --reviewer-harness agy \
+     --coder-harness agy
+   # Example C: Frontier planner/critic/reviewer + DeepSeek 4.1 Flash cheap coder via Pi (OpenRouter)
+   dark-factory init-profile <owner>/<repo> \
+     --planner-harness agy --critic-harness claude-code --reviewer-harness agy \
+     --coder-harness pi
    ```
-   This inherits machine login defaults (with per-repo `--sandboxed <tool>` / `--inherit <tool>` overrides), configures `remote = "https://github.com/<owner>/<repo>.git"`, pins `linux_bwrap.py` SHA-256, enables `rex` (`session = "Dark Factory"`, `autostart = true`, `scope = "attempts"`) and token-light `[completion_review]`, writes `~/.config/dark-factory/<slug>/tokens.env` (mode `0600`), and prints the exact `mcpServers` JSON snippet.
+   **Default multi-vendor model presets:**
+   - `claude-code`: `claude-opus-5-5` (frontier planner / critic / reviewer)
+   - `agy`: `gemini-4-neon` (planner / critic / reviewer) + `gemini-4-hydrogen` (coder)
+   - `codex`: `gpt-5.6-sol` (coder — unlimited on ChatGPT Pro subscription)
+   - `pi`: `deepseek/deepseek-4.1-flash` via OpenRouter (cheap, fast coder)
+
+   `init-profile` inherits machine login defaults (with per-repo `--sandboxed <tool>` / `--inherit <tool>` overrides), configures `remote = "https://github.com/<owner>/<repo>.git"`, pins `linux_bwrap.py` SHA-256, enables `rex` (`session = "Dark Factory"`, `autostart = true`, `scope = "attempts"`), `max_plan_revisions = 2`, and token-light `[completion_review]`, writes `~/.config/dark-factory/<slug>/tokens.env` (mode `0600`), and prints the exact `mcpServers` JSON snippet.
 3. **Verify & start controller + worker (spawns windows in your Rex client):**
    ```bash
    dark-factory --config ~/.config/dark-factory/<slug>/factory.toml preflight

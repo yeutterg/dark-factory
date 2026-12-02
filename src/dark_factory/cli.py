@@ -242,6 +242,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ws.add_argument(
         "--execution-mode", default="external", choices=["external", "factory"]
     )
+    p_ws.add_argument(
+        "--local",
+        action="store_true",
+        help="Start an ad-hoc local root without fetching from the external issue tracker (requires --title and --body; still requires human plan approval)",
+    )
     p_ws.add_argument("--actor", default="contributor")
     p_wp = sub.add_parser("work-plan", help="Submit a plan draft or ask for one")
     p_wp.add_argument("work_item_id")

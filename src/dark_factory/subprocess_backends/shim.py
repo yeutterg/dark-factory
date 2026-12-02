@@ -61,7 +61,14 @@ def _kill_pgid(pid: int | None) -> None:
 
 def run_wrapped(spec_path: Path) -> int:
     """Execute one supervised command from a mode-0600 spec file inside a PTY."""
-    raw = spec_path.read_text(encoding="utf-8")
+    try:
+        raw = spec_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        sys.stderr.write(
+            f"[dark-factory] attempt spec {spec_path.name} already consumed or cleaned up; exiting.\n"
+        )
+        sys.stderr.flush()
+        return 0
     # Remove the spec file immediately so environment secrets do not linger on disk.
     try:
         spec_path.unlink()
@@ -264,7 +271,7 @@ def supervise_via_multiplexer(
     shim_argv = [
         sys.executable,
         "-m",
-        "dark_factory.subprocess_backends.shim",
+        "dark_factory.subprocess_backends._shim_main",
         str(spec_path),
     ]
     handle: BackendHandle | None = None

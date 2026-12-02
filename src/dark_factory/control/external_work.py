@@ -151,21 +151,82 @@ class ExternalWorkMixin(ControllerCore):
         }
 
     def work_start(
-        self, repo, number, actor, title="", body="", execution_mode="external"
+        self,
+        repo,
+        number,
+        actor,
+        title="",
+        body="",
+        execution_mode="external",
+        local=False,
     ):
         if execution_mode not in {"external", "factory"}:
             raise ControllerError("execution_mode must be 'external' or 'factory'")
         known = {r["id"] for r in self.store.query("SELECT id FROM work_items")}
-        # Tracker-backed intake names only the repository and the issue number: a
-        # title in the request makes the tracker treat it as fixture data, which live
-        # routes refuse. Fixtures are built explicitly, and only in simulation.
-        issue: dict = {"repo": repo, "number": number}
-        simulation_only = all(
-            route.evidence_kind == "simulation" for route in self.cfg.routes.values()
-        )
-        if simulation_only and (title or body):
-            issue.update(title=title, body=body, is_root=True)
-        wid = self.intake_issues([issue], actor)[0]
+        if local:
+            if repo not in self.cfg.repositories:
+                raise ControllerError("intake repository is not configured")
+            if type(number) is not int or number <= 0:
+                raise ControllerError(
+                    "local work item number must be a positive integer"
+                )
+            clean_title = title.strip() if isinstance(title, str) else ""
+            clean_body = body.strip() if isinstance(body, str) else ""
+            if not clean_title or not clean_body:
+                raise ControllerError(
+                    "local work_start requires non-empty title and body"
+                )
+            external_id = f"local:{repo}:issue:{number}"
+            with self.store.transaction():
+                existing = self.store.one(
+                    "SELECT id FROM work_items WHERE external_id=?",
+                    (external_id,),
+                )
+                if existing:
+                    wid = existing["id"]
+                else:
+                    wid = new_id("wi")
+                    self.store.execute(
+                        """INSERT INTO work_items
+                        (id,external_id,url,title,body,parent_id,repo,status,is_root,iteration,origin,created_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            wid,
+                            external_id,
+                            "",
+                            clean_title,
+                            clean_body,
+                            None,
+                            repo,
+                            "selected",
+                            1,
+                            None,
+                            "local",
+                            now_iso(),
+                        ),
+                    )
+                    self.store.audit(
+                        actor,
+                        "intake.local",
+                        {
+                            "id": wid,
+                            "repo": repo,
+                            "number": number,
+                            "external_id": external_id,
+                        },
+                    )
+        else:
+            # Tracker-backed intake names only the repository and the issue number: a
+            # title in the request makes the tracker treat it as fixture data, which live
+            # routes refuse. Fixtures are built explicitly, and only in simulation.
+            issue: dict = {"repo": repo, "number": number}
+            simulation_only = all(
+                route.evidence_kind == "simulation"
+                for route in self.cfg.routes.values()
+            )
+            if simulation_only and (title or body):
+                issue.update(title=title, body=body, is_root=True)
+            wid = self.intake_issues([issue], actor)[0]
         existing_external = self._external_row(wid)
         if wid in known and not self._external_row(wid):
             # A contributor may not take over work an operator started or a person
@@ -398,6 +459,21 @@ class ExternalWorkMixin(ControllerCore):
             awaiting_submission=awaiting_submission,
             has_worktree=has_worktree,
         )
+        dispatch_blocked = (
+            self._worker_capacity_blockers()
+            if next_step["who_acts"] == "worker"
+            else []
+        )
+        if dispatch_blocked:
+            next_step = {
+                **next_step,
+                "dispatch_blocked": dispatch_blocked,
+                "guidance": (
+                    f"{next_step['guidance']} Dispatch currently throttled: "
+                    + "; ".join(dispatch_blocked)
+                    + "."
+                ),
+            }
         return {
             "work_item_id": wid,
             "status": root["status"],
@@ -405,6 +481,7 @@ class ExternalWorkMixin(ControllerCore):
             "stage": root["presentation_stage"],
             "next": view.get("next_action"),
             "next_step": next_step,
+            "dispatch_blocked": dispatch_blocked,
             "candidate": candidate.get("commit"),
             "pull_request": self._created_pr(wid, root["repo"]),
             "contributor": ext["actor"] if ext else None,
@@ -417,6 +494,56 @@ class ExternalWorkMixin(ControllerCore):
             "open_findings": external.get("unresolved_findings", []),
             "awaiting_submission": awaiting_submission,
         }
+
+    def _worker_capacity_blockers(self) -> list[str]:
+        """Return reasons when every connected configured worker is capacity-throttled."""
+        if not self.cfg.workers:
+            return []
+        rows = {
+            r["id"]: r
+            for r in self.store.query(
+                "SELECT id, last_heartbeat, telemetry_json, busy FROM workers"
+            )
+        }
+        blockers: list[str] = []
+        has_unthrottled = False
+        for worker_id, settings in self.cfg.workers.items():
+            row = rows.get(worker_id)
+            if not row:
+                continue
+            try:
+                telemetry = json.loads(row["telemetry_json"] or "{}")
+            except (TypeError, ValueError):
+                telemetry = {}
+            if not isinstance(telemetry, dict) or not telemetry:
+                has_unthrottled = True
+                continue
+            reasons: list[str] = []
+            max_load = float(settings.get("max_load", 0.8))
+            min_free_gb = float(settings.get("min_free_gb", 2))
+            if "load" in telemetry:
+                try:
+                    load = float(telemetry["load"])
+                    if load > max_load:
+                        reasons.append(
+                            f"load {load:.2f} exceeds max_load {max_load:.2f}"
+                        )
+                except (TypeError, ValueError):
+                    pass
+            if "free_gb" in telemetry:
+                try:
+                    free_gb = float(telemetry["free_gb"])
+                    if free_gb < min_free_gb:
+                        reasons.append(
+                            f"free disk {free_gb:.1f} GB below min_free_gb {min_free_gb:.1f} GB"
+                        )
+                except (TypeError, ValueError):
+                    pass
+            if reasons:
+                blockers.append(f"{worker_id}: " + "; ".join(reasons))
+            else:
+                has_unthrottled = True
+        return [] if has_unthrottled else blockers
 
     @staticmethod
     def _compute_next_step(
@@ -569,6 +696,7 @@ class ExternalWorkMixin(ControllerCore):
                 "next_tool": top["next_tool"],
                 "missing": top["missing"],
                 "guidance": top["guidance"],
+                "dispatch_blocked": top.get("dispatch_blocked", []),
             }
         return {
             "configured_repositories": list(self.cfg.repositories),
