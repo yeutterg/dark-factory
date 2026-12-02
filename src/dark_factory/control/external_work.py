@@ -1324,6 +1324,54 @@ class ExternalWorkMixin(ControllerCore):
         )
         return path
 
+    def cleanup_root_worktree(self, wid: str, reason: str = "pr_opened") -> int:
+        """Remove a published root's checkout and no-longer-needed submissions."""
+        from dark_factory.control.resources import tree_size
+
+        freed = 0
+        changed = False
+        entry = self.cfg.state_dir / EXTERNAL_DIR / wid
+        if entry.exists():
+            try:
+                self._preserve_unique_work(wid, entry)
+            except Exception:
+                return 0
+            freed += tree_size(entry)
+            shutil.rmtree(entry, ignore_errors=True)
+            self.store.execute(
+                "UPDATE external_work SET worktree=NULL WHERE root_id=?", (wid,)
+            )
+            changed = True
+
+        sub_entry = self.cfg.state_dir / SUBMISSION_DIR / wid
+        unconsumed = self.store.one(
+            "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0", (wid,)
+        )
+        if sub_entry.exists() and unconsumed is None:
+            freed += tree_size(sub_entry)
+            shutil.rmtree(sub_entry, ignore_errors=True)
+            changed = True
+
+        if changed:
+            self.store.audit(
+                "controller",
+                "worktree.cleaned_on_pr",
+                {"root": wid, "reason": reason, "bytes_freed": freed},
+            )
+        return freed
+
+    def _pr_opened(self, wid):
+        action = self.store.one(
+            "SELECT 1 FROM pending_actions WHERE kind='create_pr' "
+            "AND status='succeeded' AND json_extract(payload_json,'$.root')=?",
+            (wid,),
+        )
+        return bool(
+            action
+            or self.store.get_op("work:published:" + wid, "")
+            or self.store.get_op("improvement:published:" + wid, "")
+        )
+
     def sweep_external_worktrees(self):
         """Worktrees and captured submissions of finished work are removed; unique
         unsubmitted edits are saved as a patch first. Returns bytes freed."""
@@ -1336,7 +1384,12 @@ class ExternalWorkMixin(ControllerCore):
                 root = self.store.one(
                     "SELECT status FROM work_items WHERE id=?", (entry.name,)
                 )
-                if root is not None and root["status"] not in TERMINAL_ROOT:
+                terminal = root is None or root["status"] in TERMINAL_ROOT
+                pr_opened = not terminal and self._pr_opened(entry.name)
+                if not terminal and not pr_opened:
+                    continue
+                if pr_opened:
+                    freed += self.cleanup_root_worktree(entry.name, reason="pr_opened")
                     continue
                 try:
                     self._preserve_unique_work(entry.name, entry)
@@ -1350,12 +1403,17 @@ class ExternalWorkMixin(ControllerCore):
                 root = self.store.one(
                     "SELECT status FROM work_items WHERE id=?", (entry.name,)
                 )
-                if root is not None and root["status"] not in TERMINAL_ROOT:
+                terminal = root is None or root["status"] in TERMINAL_ROOT
+                pr_opened = not terminal and self._pr_opened(entry.name)
+                if not terminal and not pr_opened:
                     continue
-                if self.store.one(
+                unconsumed = self.store.one(
                     "SELECT 1 FROM external_submissions WHERE root_id=? AND consumed=0",
                     (entry.name,),
-                ):
+                )
+                if pr_opened and unconsumed:
+                    continue
+                if terminal and unconsumed:
                     self._save_unconsumed(entry)
                 freed += tree_size(entry)
                 shutil.rmtree(entry, ignore_errors=True)

@@ -13,6 +13,19 @@ class ExternalMixin(ControllerCore):
 
     def external_action(self, wid, operation, payload, actor):
         """Record intent before a write; reconcile the same identity before retry."""
+
+        def cleanup_succeeded_pr():
+            if operation != "create_pr":
+                return
+            try:
+                self.cleanup_root_worktree(wid, reason="pr_opened")
+            except Exception as exc:
+                self.store.audit(
+                    "controller",
+                    "worktree.cleanup_failed",
+                    {"root": wid, "reason": "pr_opened", "error": str(exc)[:300]},
+                )
+
         if operation not in {"create_pr", "push_branch"}:
             raise ControllerError(
                 "bootstrap supports only draft PR creation and the branch it needs"
@@ -34,6 +47,7 @@ class ExternalMixin(ControllerCore):
         )
         cmd = self.cfg.commands["code_host"]
         if action and action["status"] == "succeeded":
+            cleanup_succeeded_pr()
             return json.loads(action["payload_json"])["result"]
         if action:
             if action["status"] == "abandoned":
@@ -98,6 +112,7 @@ class ExternalMixin(ControllerCore):
             "external.confirmed",
             {"id": identity, "evidence": result["evidence"]},
         )
+        cleanup_succeeded_pr()
         return result
 
     def abandon_action(self, wid, reason, actor):

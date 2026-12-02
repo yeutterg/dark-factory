@@ -38,8 +38,13 @@ def deployment(tmp_path, monkeypatch, project="project-one"):
             "token_env": "PROJECT_WORKER_ONE",
             "environments": ["local"],
             "lease_seconds": 180,
+            "max_load": 4.0,
         },
-        "worker2": {"token_env": "PROJECT_WORKER_TWO", "environments": ["local"]},
+        "worker2": {
+            "token_env": "PROJECT_WORKER_TWO",
+            "environments": ["local"],
+            "max_load": 4.0,
+        },
     }
     monkeypatch.setenv("PROJECT_WORKER_ONE", "first-worker-token-" + "a" * 32)
     monkeypatch.setenv("PROJECT_WORKER_TWO", "second-worker-token-" + "b" * 32)
