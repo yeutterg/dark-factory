@@ -121,20 +121,34 @@ class Worker:
             if kind == "review":
                 common["approved_requirements"].pop("selected_work", None)
         if claimed["spec"].get("repair"):
-            common["targeted_repair"] = [
-                {
-                    "kind": job["kind"],
-                    "error": attempt["error"],
-                    "result": json.loads(attempt["result_json"] or "{}").get(
-                        "checks", []
-                    ),
-                }
-                for job in self.controller.jobs(root["id"])
+            targeted_repair = []
+            for job in self.controller.jobs(root["id"]):
                 for attempt in self.store.query(
                     "SELECT error,result_json FROM attempts WHERE job_id=? AND status='failed'",
                     (job["id"],),
-                )
-            ]
+                ):
+                    parsed_res = json.loads(attempt["result_json"] or "{}")
+                    stages = [
+                        {
+                            "stage": s.get("stage"),
+                            "status": s.get("status"),
+                            "argv": s.get("argv"),
+                            "exit_code": s.get("exit_code"),
+                            "stdout_tail": str(s.get("stdout") or "")[-6000:],
+                            "stderr_tail": str(s.get("stderr") or "")[-2000:],
+                        }
+                        for s in parsed_res.get("stages", [])
+                        if isinstance(s, dict) and s.get("exit_code", 0) != 0
+                    ]
+                    targeted_repair.append(
+                        {
+                            "kind": job["kind"],
+                            "error": attempt["error"],
+                            "result": parsed_res.get("checks", []),
+                            **({"stages": stages} if stages else {}),
+                        }
+                    )
+            common["targeted_repair"] = targeted_repair
         resume = claimed["inputs"].get("resume")
         if resume:
             # Say only what is true: the workspace is restored for an
