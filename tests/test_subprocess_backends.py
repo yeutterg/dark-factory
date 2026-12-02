@@ -414,3 +414,66 @@ def test_runtime_switching_between_direct_herdr_and_rex_and_worker_execution(tmp
         )
     finally:
         store.close()
+
+
+def test_rex_backend_reuses_existing_session_without_duplicating(tmp_path):
+    log = tmp_path / "rex-reuse.jsonl"
+    script = tmp_path / "fake-rex-reuse"
+    script.write_text(
+        f"""#!{sys.executable}
+import json, subprocess, sys
+from pathlib import Path
+
+log = Path({str(log)!r})
+args = sys.argv[1:]
+with log.open("a") as fp:
+    fp.write(json.dumps({{"argv": args}}) + "\\n")
+
+i = 0
+while i < len(args):
+    if args[i] == "-S":
+        i += 2
+    elif args[i].startswith("--autostart"):
+        i += 1
+    else:
+        break
+cmd = args[i:]
+
+if cmd[:2] == ["session", "ls"]:
+    print(json.dumps({{"sessions": [{{"session_id": "session:existing-df", "label": "Dark Factory"}}]}}))
+    raise SystemExit(0)
+if cmd[:2] == ["session", "new"]:
+    raise SystemExit("session new must not be called when session already exists")
+if cmd[:1] == ["run"]:
+    sep = cmd.index("--")
+    subprocess.Popen(
+        cmd[sep + 1:],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    print(json.dumps({{"block": {{"id": "blk_reuse"}}}}))
+    raise SystemExit(0)
+print(json.dumps({{"id": "blk_reuse"}}))
+raise SystemExit(0)
+"""
+    )
+    os.chmod(script, stat.S_IRWXU)
+
+    backend = RexBackend(binary=str(script), session="Dark Factory", autostart=True)
+    code, stdout, _ = backend.supervise(
+        [sys.executable, "-c", "print('ok')"],
+        b"",
+        10.0,
+        tmp_path,
+        dict(os.environ),
+        max_output_bytes=10_000,
+        runtime_dir=tmp_path,
+        label="test-reuse",
+    )
+    assert code == 0 and stdout.strip() == b"ok"
+    calls = [json.loads(line)["argv"] for line in log.read_text().splitlines()]
+    assert not any("new" in argv and "session" in argv for argv in calls)
+    run_calls = [argv for argv in calls if "run" in argv]
+    assert run_calls and "session:existing-df" in run_calls[0]

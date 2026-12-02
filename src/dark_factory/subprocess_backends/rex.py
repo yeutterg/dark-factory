@@ -163,10 +163,41 @@ class RexBackend:
             or ("rex server reachable" if reachable else "rex server unavailable"),
         }
 
+    def _ensure_session(self) -> str:
+        """Reuse an existing Rex session matching label/id, creating one only if absent."""
+        if not self.session:
+            return ""
+        try:
+            listed = self._run(["session", "ls", "--json"], timeout=5.0)
+            if listed.returncode == 0 and listed.stdout.strip():
+                data = json.loads(listed.stdout)
+                sessions = data.get("sessions") if isinstance(data, dict) else None
+                if isinstance(sessions, list):
+                    for item in sessions:
+                        if not isinstance(item, dict):
+                            continue
+                        sid = str(
+                            item.get("session_id") or item.get("id") or ""
+                        ).strip()
+                        lbl = str(item.get("label") or "").strip()
+                        if self.session in {sid, lbl}:
+                            return sid or self.session
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+        created = self._run(["session", "new", self.session, "--json"], timeout=5.0)
+        if created.returncode == 0 and created.stdout.strip():
+            try:
+                cdata = json.loads(created.stdout)
+                if isinstance(cdata, dict):
+                    sid = str(cdata.get("session_id") or cdata.get("id") or "").strip()
+                    if sid:
+                        return sid
+            except ValueError:
+                pass
+        return self.session
+
     def _launch(self, shim_argv: list[str], cwd: Path, label: str) -> BackendHandle:
-        if self.session:
-            # Ensure session exists; ignore error if it already exists.
-            self._run(["session", "new", self.session, "--json"], timeout=5.0)
+        target_session = self._ensure_session()
         args = [
             "run",
             "--shell=none",
@@ -177,8 +208,8 @@ class RexBackend:
             "--label",
             (label or "dark-factory")[:80],
         ]
-        if self.session:
-            args += ["-s", self.session]
+        if target_session:
+            args += ["-s", target_session]
         if self.window:
             args += ["-w", self.window]
         if self.keep_open:

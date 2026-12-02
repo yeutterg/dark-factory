@@ -399,3 +399,59 @@ def test_an_empty_intersection_is_surfaced_as_the_loops_idle_reason(tmp_path):
         assert ctrl.improvement_status()["state"] == reason
     finally:
         store.close()
+
+
+def test_improvement_signals_never_leak_across_repositories(tmp_path):
+    from dark_factory.improvement import analyze_improvements, stored_improvements
+
+    cfg, store, ctrl = build(tmp_path)
+    try:
+        # Seed 3 rejections in a separate private repository.
+        for index in range(3):
+            root_id = f"wi_priv{index}"
+            store.execute(
+                """INSERT INTO work_items
+                (id,external_id,url,title,body,repo,status,is_root,created_at)
+                VALUES (?,?,?,?,?,?,?,1,?)""",
+                (
+                    root_id,
+                    f"priv:{index}",
+                    "",
+                    f"SECRET_INTERNAL_TITLE_{index}",
+                    "",
+                    "private/other-repo",
+                    "rejected",
+                    f"2026-11-19T00:00:0{index}+00:00",
+                ),
+            )
+            store.audit(
+                "human",
+                "reject",
+                {
+                    "work_item_id": root_id,
+                    "reason": f"SECRET_INTERNAL_DETAIL_{index}",
+                },
+            )
+
+        # Target repo has zero signals -> must not create an improvement root or leak text.
+        assert ctrl.improvement_tick()["created"] is None
+        report = analyze_improvements(store, cfg)
+        assert report["observed_signals"] == []
+        assert "SECRET_INTERNAL" not in json.dumps(report)
+        stored = stored_improvements(store, cfg)
+        assert stored["observed_signals"] == []
+        assert "SECRET_INTERNAL" not in json.dumps(stored)
+
+        # Once the target repo itself has 3 rejections, only target-repo evidence is included.
+        seed_rejections(store, count=3, signal_reason="Target repo failure")
+        created_id = ctrl.improvement_tick()["created"]
+        assert created_id
+        created = store.one(
+            "SELECT body,repo FROM work_items WHERE id=?", (created_id,)
+        )
+        assert created["repo"] == cfg.repositories[0]
+        assert "Target repo failure" in created["body"]
+        assert "SECRET_INTERNAL" not in created["body"]
+        assert "wi_priv" not in created["body"]
+    finally:
+        store.close()

@@ -24,17 +24,22 @@ KIND_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 
-def collect_signals(store: Store) -> list[dict[str, Any]]:
-    """One row per (signal, distinct root), oldest evidence first."""
+def collect_signals(store: Store, repo: str | None = None) -> list[dict[str, Any]]:
+    """One row per (signal, distinct root), oldest evidence first.
+
+    When ``repo`` is given, only signals originating from work items in that
+    exact repository are collected so cross-repo details never leak.
+    """
     rows: list[dict[str, Any]] = []
 
-    def add(key, label, roles, root_id, title, attempt_id, detail, at):
+    def add(key, label, roles, root_id, title, attempt_id, detail, at, item_repo):
         rows.append(
             {
                 "signal": key,
                 "label": label,
                 "roles": tuple(roles),
                 "root_id": root_id,
+                "repo": item_repo,
                 "title": title,
                 "attempt_id": attempt_id,
                 "detail": str(detail)[:500],
@@ -42,14 +47,18 @@ def collect_signals(store: Store) -> list[dict[str, Any]]:
             }
         )
 
+    repo_clause = " AND w.repo=?" if repo else ""
+    repo_params: tuple[Any, ...] = (repo,) if repo else ()
+
     for row in store.query(
-        """SELECT w.id root_id,w.title,j.kind,a.id attempt_id,a.status,a.error,
+        f"""SELECT w.id root_id,w.repo,w.title,j.kind,a.id attempt_id,a.status,a.error,
                   a.result_json,a.ended_at
            FROM attempts a JOIN jobs j ON j.id=a.job_id
            JOIN work_items w ON w.id=j.work_item_id
            WHERE a.status IN ('failed','timed_out')
-             AND w.origin NOT LIKE 'improvement:%'
-           ORDER BY a.ended_at,a.rowid"""
+             AND w.origin NOT LIKE 'improvement:%'{repo_clause}
+           ORDER BY a.ended_at,a.rowid""",
+        repo_params,
     ):
         result = json.loads(row["result_json"] or "{}")
         kind, error = row["kind"], str(row["error"] or "")
@@ -77,12 +86,14 @@ def collect_signals(store: Store) -> list[dict[str, Any]]:
             row["attempt_id"],
             error or result.get("failure_kind") or row["status"],
             row["ended_at"],
+            row["repo"],
         )
 
     for row in store.query(
-        """SELECT i.root_id,i.attempt_id,i.category,i.detail,i.at,w.title
+        f"""SELECT i.root_id,w.repo,i.attempt_id,i.category,i.detail,i.at,w.title
            FROM interruptions i JOIN work_items w ON w.id=i.root_id
-           WHERE w.origin NOT LIKE 'improvement:%' ORDER BY i.at,i.rowid"""
+           WHERE w.origin NOT LIKE 'improvement:%'{repo_clause} ORDER BY i.at,i.rowid""",
+        repo_params,
     ):
         add(
             f"interruption:{row['category']}",
@@ -93,6 +104,7 @@ def collect_signals(store: Store) -> list[dict[str, Any]]:
             row["attempt_id"],
             row["detail"],
             row["at"],
+            row["repo"],
         )
 
     for row in store.query(
@@ -100,10 +112,12 @@ def collect_signals(store: Store) -> list[dict[str, Any]]:
     ):
         payload = json.loads(row["payload_json"])
         root = store.one(
-            "SELECT title,origin FROM work_items WHERE id=?",
+            "SELECT title,origin,repo FROM work_items WHERE id=?",
             (payload.get("work_item_id"),),
         )
         if not root or root["origin"].startswith("improvement:"):
+            continue
+        if repo and root["repo"] != repo:
             continue
         add(
             "human-rejection",
@@ -114,6 +128,7 @@ def collect_signals(store: Store) -> list[dict[str, Any]]:
             None,
             payload.get("reason", "rejected"),
             row["at"],
+            root["repo"],
         )
     return rows
 
@@ -204,9 +219,12 @@ def build_report(
 
 
 def analyze_improvements(
-    store: Store, cfg: FactoryConfig, minimum_occurrences: int | None = None
+    store: Store,
+    cfg: FactoryConfig,
+    minimum_occurrences: int | None = None,
+    repo: str | None = None,
 ) -> dict[str, Any]:
-    """The read-only report: recomputed from records, creating nothing."""
+    """The read-only report: recomputed from records, scoped to the target repo."""
     minimum = (
         cfg.improvement["threshold"]
         if minimum_occurrences is None
@@ -214,14 +232,34 @@ def analyze_improvements(
     )
     if type(minimum) is not int or minimum < 2:
         raise ValueError("minimum occurrences must be an integer of at least 2")
-    return build_report(group_signals(collect_signals(store)), cfg, minimum)
+    target_repo = (
+        repo if repo is not None else (cfg.improvement.get("repository") or None)
+    )
+    return build_report(
+        group_signals(collect_signals(store, repo=target_repo)), cfg, minimum
+    )
 
 
-def stored_improvements(store: Store, cfg: FactoryConfig) -> dict[str, Any]:
-    """The same report read from persisted signals; cheap enough for every status read."""
+def stored_improvements(
+    store: Store, cfg: FactoryConfig, repo: str | None = None
+) -> dict[str, Any]:
+    """The same report read from persisted signals, scoped to the target repo."""
+    target_repo = (
+        repo if repo is not None else (cfg.improvement.get("repository") or None)
+    )
+    if target_repo:
+        query = (
+            "SELECT s.* FROM improvement_signals s "
+            "JOIN work_items w ON w.id=s.root_id "
+            "WHERE w.repo=? ORDER BY s.at,s.root_id"
+        )
+        params: tuple[Any, ...] = (target_repo,)
+    else:
+        query = "SELECT * FROM improvement_signals ORDER BY at,root_id"
+        params = ()
     rows = [
         {**dict(r), "roles": tuple(json.loads(r["roles"]))}
-        for r in store.query("SELECT * FROM improvement_signals ORDER BY at,root_id")
+        for r in store.query(query, params)
     ]
     for row in rows:
         row["title"] = ""

@@ -198,19 +198,22 @@ class ImprovementMixin(ControllerCore):
             datetime.now(UTC) - timedelta(days=settings["cooldown_days"])
         ).isoformat()
         signals = self.store.query(
-            "SELECT signal,COUNT(*) n,MIN(label) label FROM improvement_signals "
-            "GROUP BY signal HAVING n>=? ORDER BY n DESC,signal",
-            (settings["threshold"],),
+            "SELECT s.signal,COUNT(*) n,MIN(s.label) label "
+            "FROM improvement_signals s JOIN work_items w ON w.id=s.root_id "
+            "WHERE w.repo=? GROUP BY s.signal HAVING n>=? ORDER BY n DESC,s.signal",
+            (repo, settings["threshold"]),
         )
         for item in signals:
             last = self.store.one(
-                "SELECT created_at FROM work_items WHERE origin=? ORDER BY created_at DESC LIMIT 1",
-                (ORIGIN + item["signal"],),
+                "SELECT created_at FROM work_items WHERE origin=? AND repo=? ORDER BY created_at DESC LIMIT 1",
+                (ORIGIN + item["signal"], repo),
             )
             if last and (last["created_at"] or "") > cooldown:
                 fresh = self.store.one(
-                    "SELECT COUNT(*) n FROM improvement_signals WHERE signal=? AND at>?",
-                    (item["signal"], last["created_at"]),
+                    "SELECT COUNT(*) n FROM improvement_signals s "
+                    "JOIN work_items w ON w.id=s.root_id "
+                    "WHERE s.signal=? AND w.repo=? AND s.at>?",
+                    (item["signal"], repo, last["created_at"]),
                 )["n"]
                 if fresh < settings["threshold"]:
                     continue  # Suppressed until there is new evidence.
@@ -221,9 +224,10 @@ class ImprovementMixin(ControllerCore):
         evidence = [
             dict(r)
             for r in self.store.query(
-                "SELECT root_id,attempt_id,detail,at FROM improvement_signals "
-                "WHERE signal=? ORDER BY at",
-                (signal,),
+                "SELECT s.root_id,s.attempt_id,s.detail,s.at "
+                "FROM improvement_signals s JOIN work_items w ON w.id=s.root_id "
+                "WHERE s.signal=? AND w.repo=? ORDER BY s.at",
+                (signal, repo),
             )
         ]
         title = f"Improve factory: {label}"
@@ -239,7 +243,8 @@ class ImprovementMixin(ControllerCore):
         ]
         wid = new_id("wi")
         count = self.store.one(
-            "SELECT COUNT(*) n FROM work_items WHERE origin=?", (ORIGIN + signal,)
+            "SELECT COUNT(*) n FROM work_items WHERE origin=? AND repo=?",
+            (ORIGIN + signal, repo),
         )["n"]
         with self.store.transaction():
             self.store.execute(
@@ -331,8 +336,10 @@ class ImprovementMixin(ControllerCore):
         evidence = [
             dict(r)
             for r in self.store.query(
-                "SELECT root_id,detail FROM improvement_signals WHERE signal=? ORDER BY at",
-                (signal,),
+                "SELECT s.root_id,s.detail FROM improvement_signals s "
+                "JOIN work_items w ON w.id=s.root_id "
+                "WHERE s.signal=? AND w.repo=? ORDER BY s.at",
+                (signal, root["repo"]),
             )
         ]
         body = "\n".join(
