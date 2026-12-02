@@ -721,7 +721,7 @@ def build_profile_toml(
                 f"auth_env = {_toml_str(auth_envs[hname])}",
                 'evidence_kind = "live"',
                 f"role = {_toml_str(role)}",
-                'effort = "high"',
+                'effort = "low"',
                 "max_cents = 300",
                 "",
             ]
