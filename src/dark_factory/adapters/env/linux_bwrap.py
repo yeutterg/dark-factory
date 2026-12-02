@@ -177,7 +177,7 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
     ):
         argv += ["--symlink", source, link_target]
     # A sized scratch space: a runaway write fills its own tmpfs, not the host.
-    scratch = max(64, min(1024, _limits(policy)["memory_mb"] // 4)) * 1024 * 1024
+    scratch = max(64, min(4096, _limits(policy)["memory_mb"] // 4)) * 1024 * 1024
     argv += [
         "--proc",
         "/proc",
@@ -236,6 +236,37 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
                 extra_roots.append(install_root)
         for root_dir in extra_roots:
             argv += ["--ro-bind", str(root_dir), str(root_dir)]
+        # If a bound virtualenv has an editable .pth pointing to a host `src` tree
+        # and this workspace contains its own `src` tree, shadow the editable target
+        # read-only with workspace/src so subprocess tests always import candidate code.
+        workspace_src = workspace / "src"
+        if workspace_src.is_dir():
+            seen_editable: set[Path] = set()
+            for root_dir in extra_roots:
+                if not (root_dir / "pyvenv.cfg").is_file():
+                    continue
+                for pth in root_dir.glob("lib/python*/site-packages/*.pth"):
+                    try:
+                        lines = pth.read_text(encoding="utf-8").splitlines()
+                    except OSError:
+                        continue
+                    for raw_line in lines:
+                        entry = raw_line.strip()
+                        if not entry or entry.startswith(("#", "import ")):
+                            continue
+                        target = Path(entry)
+                        if (
+                            target.is_absolute()
+                            and target.name == "src"
+                            and target not in seen_editable
+                            and not any(target.is_relative_to(r) for r in covered_roots)
+                        ):
+                            seen_editable.add(target)
+                            argv += [
+                                "--ro-bind",
+                                str(workspace_src),
+                                str(target),
+                            ]
     argv += ["--cap-drop", "ALL", "--chdir", str(workspace), "--", *command]
     return argv
 
