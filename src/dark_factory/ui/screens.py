@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -158,13 +159,6 @@ class TextPrompt(ModalScreen[str | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
-
-
-# Kept for callers that recorded manual evidence through the earlier dialog.
-def EvidencePrompt(gate: str) -> TextPrompt:  # noqa: N802
-    return TextPrompt(
-        f"What did you check for “{gate}”?", "What you inspected and observed"
-    )
 
 
 class Help(ModalScreen[None]):
@@ -390,6 +384,16 @@ class OverviewScreen(FactoryScreen):
             state = Text("paused · P resumes", style=r.AMBER)
         elif dispatch["drain"] == "on":
             state = Text("draining · D undrains", style=r.AMBER)
+        blockers = list(dispatch.get("capacity_blockers") or [])
+        disk_blocker = snapshot.get("disk", {}).get("blocker")
+        if disk_blocker:
+            blockers.append(str(disk_blocker))
+        if dispatch.get("reason") not in {None, "", "ok"}:
+            blockers.append(str(dispatch["reason"]))
+        if blockers:
+            state = Text(
+                "blocked · " + "; ".join(dict.fromkeys(blockers)), style=r.HAZARD
+            )
         self.query_one("#crumb", Line).set(crumb(), state)
         self.query_one("#keybar", Line).set(
             r.keys(
@@ -983,8 +987,7 @@ class IssueScreen(FactoryScreen):
             "review": self._review,
             "log": self._log,
         }
-        for tab, _ in TABS:
-            self.query_one(f"#issue-{tab}", Static).update(renderers[tab](item))
+        self.query_one(f"#issue-{self.tab}", Static).update(renderers[self.tab](item))
 
     def _render_next(self, item: dict[str, Any]) -> None:
         action = item.get("next_action", {})
@@ -1145,6 +1148,20 @@ class IssueScreen(FactoryScreen):
             limit,
         )
         parts: list[RenderableType] = [head, Text(""), fields, Text("")]
+        handle = step.get("subprocess") or {}
+        if handle:
+            parts.append(
+                Text(
+                    "subprocess  "
+                    + " · ".join(
+                        str(handle[key])
+                        for key in ("backend", "session", "target_id")
+                        if handle.get(key)
+                    ),
+                    style=r.DIM,
+                )
+            )
+            parts.append(Text(""))
         if step["status"] in r.ACTIVE and started and step.get("timeout_seconds"):
             used = (now - started).total_seconds() / step["timeout_seconds"]
             width = 30
@@ -1212,7 +1229,13 @@ class IssueScreen(FactoryScreen):
         proposal = item.get("plan", {}).get("proposal") or item.get("plan", {})
         if not proposal:
             return Text("No plan yet. Planning writes one.", style=r.DIM)
-        out = Text()
+        maximum = (
+            self.factory.snapshot_data.get("settings", {})
+            .get("continuation", {})
+            .get("max_plan_revisions", 0)
+            + 1
+        )
+        out = Text(f"plan v{item.get('plan_version', 1)} / {maximum}\n\n", style=r.DIM)
         for key, title in (("why", "why"), ("what", "what")):
             if proposal.get(key):
                 out.append_text(_paragraph(title, proposal[key]))
@@ -1278,13 +1301,39 @@ class IssueScreen(FactoryScreen):
                 lines.insert(0, f"execution mode: {mode}")
             out.append_text(_bullet_list("stage routes", lines))
             out.append("\n")
+        self._append_auto_revisions(out, item)
         return out
+
+    def _append_auto_revisions(self, out: Text, item: dict[str, Any]) -> None:
+        revisions = []
+        for event in item.get("audit", []):
+            if event.get("action") != "plan.auto_revise":
+                continue
+            payload = _json_object(event.get("payload_json"))
+            findings = payload.get("findings") or []
+            revisions.append(
+                f"from v{payload.get('from_version', payload.get('from-version', '?'))}: "
+                + (
+                    "; ".join(map(str, findings))
+                    if isinstance(findings, list)
+                    else str(findings)
+                )
+            )
+        if revisions:
+            out.append_text(_bullet_list("automatic revisions", revisions))
+            out.append("\n")
 
     def _critique(self, item: dict[str, Any]) -> RenderableType:
         critique = item.get("critique") or {}
         if not critique:
             return Text("No critique yet.", style=r.DIM)
-        out = Text()
+        maximum = (
+            self.factory.snapshot_data.get("settings", {})
+            .get("continuation", {})
+            .get("max_plan_revisions", 0)
+            + 1
+        )
+        out = Text(f"plan v{item.get('plan_version', 1)} / {maximum}\n\n", style=r.DIM)
         if "passed" in critique:
             out.append(
                 "passed\n\n" if critique["passed"] else "found blocking issues\n\n",
@@ -1295,6 +1344,8 @@ class IssueScreen(FactoryScreen):
             out.append("\n")
         findings = critique.get("findings") or []
         out.append_text(_bullet_list("findings", findings or ["none"]))
+        out.append("\n")
+        self._append_auto_revisions(out, item)
         return out
 
     def _changes(self, item: dict[str, Any]) -> RenderableType:
@@ -1338,6 +1389,33 @@ class IssueScreen(FactoryScreen):
 
     def _review(self, item: dict[str, Any]) -> RenderableType:
         out = Text()
+        packet = item.get("packet", {})
+        external = packet.get("external_reviews") or packet
+        review_lines = []
+        if external.get("review_phase"):
+            review_lines.append(f"review phase: {external['review_phase']}")
+        if external.get("outstanding_reviewers"):
+            review_lines.append(
+                "outstanding reviewers: " + ", ".join(external["outstanding_reviewers"])
+            )
+        if external.get("unresolved_findings"):
+            review_lines.append(
+                "unresolved findings: "
+                + "; ".join(map(str, external["unresolved_findings"]))
+            )
+        remediation = packet.get("remediation") or item.get("plan", {}).get(
+            "remediation"
+        )
+        if remediation:
+            policy = (
+                json.dumps(remediation, sort_keys=True)
+                if isinstance(remediation, dict)
+                else str(remediation)
+            )
+            review_lines.append("remediation: " + policy)
+        if review_lines:
+            out.append_text(_bullet_list("review state", review_lines))
+            out.append("\n")
         reviews = [e for e in item.get("evidence", []) if e["kind"] == "review"]
         for evidence in reviews[-1:]:
             try:
@@ -1434,6 +1512,27 @@ class IssueScreen(FactoryScreen):
             self._open_link(key)
         elif prefix in {"]", "["} and key == "f":
             self._jump_file(1 if prefix == "]" else -1)
+        elif not prefix and key == "f":
+            self.action_feedback()
+
+    def action_feedback(self) -> None:
+        item = self._item()
+        if not item or item.get("status") != "awaiting_review":
+            return
+
+        async def submit(text: str | None) -> None:
+            if text:
+                await self.factory._run(
+                    "work-feedback",
+                    {"work_item_id": item["id"], "findings": [text]},
+                )
+
+        self.app.push_screen(
+            TextPrompt(
+                "What should be fixed before acceptance?", "One actionable finding"
+            ),
+            submit,
+        )
 
     def _open_link(self, which: str) -> None:
         item = self._item()
@@ -1939,12 +2038,90 @@ class SettingsScreen(FactoryScreen):
         )
 
 
+class LocalWorkModal(ModalScreen[dict[str, Any] | None]):
+    """Collect a controller-owned local root without involving a tracker."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, repository: str, number: int) -> None:
+        super().__init__()
+        self.repository = repository
+        self.number = number
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label("Create local task")
+            yield Input(
+                value=self.repository,
+                placeholder="owner/repository",
+                id="local-repository",
+            )
+            yield Input(
+                value=str(self.number),
+                placeholder="positive issue number",
+                id="local-number",
+            )
+            yield Input(placeholder="title", id="local-title")
+            yield Input(placeholder="body", id="local-body")
+            yield Input(value="factory", placeholder="execution mode", id="local-mode")
+            yield Static(
+                r.keys([("↵", "create"), ("esc", "cancel")]),
+                classes="dialog-keys",
+            )
+            with Horizontal(classes="dialog-buttons"):
+                yield Button("Create", id="local-submit")
+                yield Button("Cancel", id="local-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#local-title", Input).focus()
+
+    def _submit(self) -> None:
+        try:
+            number = int(self.query_one("#local-number", Input).value)
+        except ValueError:
+            number = 0
+        if number <= 0:
+            self.notify("Issue number must be a positive integer", severity="warning")
+            return
+        title = self.query_one("#local-title", Input).value.strip()
+        body = self.query_one("#local-body", Input).value.strip()
+        if not title or not body:
+            self.notify("Title and body are required", severity="warning")
+            return
+        self.dismiss(
+            {
+                "repo": self.query_one("#local-repository", Input).value.strip(),
+                "number": number,
+                "title": title,
+                "body": body,
+                "execution_mode": self.query_one("#local-mode", Input).value.strip()
+                or "factory",
+            }
+        )
+
+    @on(Input.Submitted)
+    def submitted(self) -> None:
+        self._submit()
+
+    @on(Button.Pressed, "#local-submit")
+    def submit_button(self) -> None:
+        self._submit()
+
+    @on(Button.Pressed, "#local-cancel")
+    def cancel_button(self) -> None:
+        self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class NewWorkScreen(FactoryScreen):
     KEYS = [
         ("j/k", "move"),
         ("↹", "sources ⇄ issues"),
         ("/", "filter or add repo#n"),
         ("r", "refresh from tracker"),
+        ("N", "local task"),
         ("esc", "back"),
     ]
     BINDINGS = [
@@ -1955,6 +2132,7 @@ class NewWorkScreen(FactoryScreen):
         Binding("g", "prefix", show=False),
         Binding("h", "fold(True)", show=False),
         Binding("l", "fold(False)", show=False),
+        Binding("N,shift+n", "local_task", show=False),
     ]
 
     def __init__(self) -> None:
@@ -1987,8 +2165,6 @@ class NewWorkScreen(FactoryScreen):
         await self.action_refresh()
 
     async def action_refresh(self) -> None:
-        import asyncio
-
         try:
             result = await asyncio.to_thread(
                 self.factory.transport.command, "discover", {}, self.factory.actor
@@ -2000,6 +2176,43 @@ class NewWorkScreen(FactoryScreen):
         self.candidates = {f"{i['repo']}#{i['number']}": i for i in items}
         self.loaded = True
         self.render_snapshot()
+
+    def action_local_task(self) -> None:
+        repositories = self.factory.snapshot_data.get("project", {}).get(
+            "repositories", []
+        )
+        repo = repositories[0] if repositories else ""
+        used = [
+            int(item["number"])
+            for item in self.factory.snapshot_data.get("items", [])
+            if item.get("repo") == repo
+            and item.get("origin") == "local"
+            and str(item.get("number", "")).isdigit()
+        ]
+
+        async def submit(values: dict[str, Any] | None) -> None:
+            if not values:
+                return
+            try:
+                result = await asyncio.to_thread(
+                    self.factory.transport.command,
+                    "work-start",
+                    {**values, "local": True},
+                    self.factory.actor,
+                )
+                wid = result["work_item_id"]
+                await asyncio.to_thread(
+                    self.factory.transport.command,
+                    "work-plan",
+                    {"work_item_id": wid},
+                    self.factory.actor,
+                )
+                await self.factory.refresh_snapshot(detail_id=wid)
+                self.factory.show_issue(wid)
+            except (ControllerError, OSError, ValueError, KeyError) as exc:
+                self.notify(str(exc), severity="error", timeout=8)
+
+        self.app.push_screen(LocalWorkModal(repo, max(used, default=0) + 1), submit)
 
     def _known(self) -> dict[str, dict[str, Any]]:
         """Issues the factory already has, by owner/repo#number."""
@@ -2692,12 +2905,11 @@ class WorkerScreen(FactoryScreen):
             if offline
             else Text("● connected", style=f"bold {r.MINT}")
         )
-        crumb_text = Text(worker["id"] + "   ", style=r.DIM)
+        crumb_text = crumb("workers", worker["id"])
+        crumb_text.append("   ")
         crumb_text.append_text(state)
         if self.mode == "preflight":
-            crumb_text = Text.assemble(
-                (worker["id"], r.DIM), (" › ", r.DIM), ("preflight", r.FG)
-            )
+            crumb_text = crumb("workers", worker["id"], "preflight")
         self.query_one("#crumb", Line).set(crumb_text)
         envs = self.factory.snapshot_data.get("settings", {}).get("environments", {})
         width = self.width_of(self.query_one("#host-detail"))
@@ -2742,61 +2954,34 @@ class WorkerScreen(FactoryScreen):
                 )
             )
             parts.append(Text(""))
-            running = active["status"] in {"running", "cancelling"}
-            started = r.parse_time(active.get("started_at"))
-            deadline = r.parse_time(active.get("deadline"))
-            now = datetime.now(UTC)
-            detail = " · ".join(
-                p
-                for p in (
-                    active.get("route_id") or "",
-                    r.duration((now - started).total_seconds()) if started else "",
-                    f"{r.duration((deadline - now).total_seconds())} left"
-                    if deadline and deadline > now
-                    else "",
-                )
-                if p
-            )
-            stages = [
-                ("received", "lease from controller", "done"),
+            task = active.get("current_task") or {}
+            checkpoint = active.get("last_checkpoint") or {}
+            check = active.get("last_completed_check") or {}
+            pressure = worker.get("pressure", "healthy")
+            if worker.get("shed_to"):
+                pressure += f" -> {worker['shed_to']}"
+            rows = [
+                ("route", active.get("route_id") or "—"),
                 (
-                    "agent running" if active["status"] != "cancelling" else "stopping",
-                    detail,
-                    "now" if running else "todo",
+                    "current task",
+                    task.get("title") or task.get("task_id") or task.get("kind") or "—",
                 ),
+                ("last checkpoint", checkpoint.get("at") or "—"),
+                ("last check", check.get("status") or "—"),
+                ("remaining time", r.duration(active.get("remaining_seconds") or 0)),
+                ("remaining budget", r.money(active.get("remaining_cents"))),
                 (
-                    "archive + verify",
-                    "copy, hash and fsync before anything is removed",
-                    "todo",
+                    "capacity",
+                    f"load {worker.get('load', '—')} · free {worker.get('free_gb', '—')} GB",
                 ),
-                (
-                    "result delivered",
-                    "kept locally until the controller acknowledges",
-                    "todo",
-                ),
-                ("cleaned up", "workspace removed · credentials scrubbed", "todo"),
+                ("pressure", pressure),
+                ("labels", ", ".join(worker.get("labels") or []) or "—"),
             ]
             table = Table.grid(padding=(0, 2))
-            table.add_column(width=2)
-            table.add_column(width=20, no_wrap=True)
-            table.add_column(ratio=1)
-            for label, note, state in stages:
-                mark = {
-                    "done": Text("✓", style=r.MINT),
-                    "now": Text("●", style=r.MINT),
-                }.get(state, Text("○", style=r.FG))
-                table.add_row(
-                    mark,
-                    Text(
-                        label,
-                        style=f"bold {r.FG}"
-                        if state == "now"
-                        else r.DIM
-                        if state == "done"
-                        else r.FG,
-                    ),
-                    Text(note, style=r.DIM),
-                )
+            table.add_column(width=18, style=r.DIM)
+            table.add_column(style=r.FG)
+            for label, value in rows:
+                table.add_row(label, str(value))
             parts.append(table)
         else:
             parts.append(Text("idle · waiting for work", style=r.DIM))

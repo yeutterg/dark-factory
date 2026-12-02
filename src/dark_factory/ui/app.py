@@ -240,9 +240,11 @@ class DarkFactoryApp(App[None]):
                 prompt,
                 {"work_item_id": item["id"], "allow_pending_reviews": True},
             )
-        elif status == "selected":
+        elif status in {"selected", "rejected", "failed", "cancelled"}:
             await self.confirm_command(
-                "plan", f"Start planning {number}?", {"work_item_id": item["id"]}
+                "plan",
+                f"{'Replan' if status != 'selected' else 'Start planning'} {number}?",
+                {"work_item_id": item["id"]},
             )
         elif status == "interrupted":
             blockers = (item.get("interruption") or {}).get("blockers") or []

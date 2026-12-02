@@ -131,9 +131,28 @@ def _candidate_diff(
     return data[:limit].decode("utf-8", errors="replace") + suffix
 
 
-def _steps(controller: Controller, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _subprocess_handles(controller: Controller) -> dict[str, dict[str, Any]]:
+    """Load recent attempt subprocess handles once per projection pass."""
+    handles: dict[str, dict[str, Any]] = {}
+    for row in controller.store.query(
+        "SELECT payload_json FROM audit WHERE action='attempt.subprocess' "
+        "ORDER BY rowid DESC LIMIT 200"
+    ):
+        payload = _json(row["payload_json"], {})
+        aid = payload.get("attempt_id") if isinstance(payload, dict) else None
+        if isinstance(aid, str) and aid and aid not in handles:
+            handles[aid] = payload
+    return handles
+
+
+def _steps(
+    controller: Controller,
+    jobs: list[dict[str, Any]],
+    handles: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """One row per planned job with its latest attempt and recorded spend."""
 
+    handle_map = handles if handles is not None else _subprocess_handles(controller)
     steps = []
     for job in jobs:
         spec = _json(job["spec_json"], {})
@@ -143,6 +162,7 @@ def _steps(controller: Controller, jobs: list[dict[str, Any]]) -> list[dict[str,
             (job["id"],),
         )
         latest = dict(attempts[-1]) if attempts else {}
+        subprocess = handle_map.get(latest["id"]) if latest.get("id") else None
         steps.append(
             {
                 "id": job["id"],
@@ -164,6 +184,7 @@ def _steps(controller: Controller, jobs: list[dict[str, Any]]) -> list[dict[str,
                 "ended_at": latest.get("ended_at"),
                 "deadline": latest.get("deadline"),
                 "error": latest.get("error"),
+                "subprocess": subprocess,
             }
         )
     return steps
@@ -257,10 +278,13 @@ def _cents(cents: int) -> str:
 
 
 def _work_item(
-    controller: Controller, row: Any, include_detail: bool = False
+    controller: Controller,
+    row: Any,
+    include_detail: bool = False,
+    subprocess_handles: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     jobs = controller.jobs(row["id"])
-    steps = _steps(controller, jobs)
+    steps = _steps(controller, jobs, subprocess_handles)
     continuation = controller.continuation(row["id"])
     work = continuation["work"]
     active = next((item for item in work if item["state"] == "running"), None)
@@ -441,11 +465,17 @@ def controller_projection(
 
     with controller.decision():
         allowed, dispatch_reason = controller.dispatch_allowed()
+        subprocess_handles = _subprocess_handles(controller)
         rows = controller.store.query(
             "SELECT * FROM work_items WHERE is_root=1 ORDER BY created_at,rowid"
         )
         items = [
-            _work_item(controller, row, include_detail=row["id"] == detail_id)
+            _work_item(
+                controller,
+                row,
+                include_detail=row["id"] == detail_id,
+                subprocess_handles=subprocess_handles,
+            )
             for row in rows
         ]
         workers = []
@@ -521,6 +551,10 @@ def controller_projection(
                         - active["reserved_cents"],
                     ),
                 )
+                handle = subprocess_handles.get(active["attempt_id"])
+                if handle:
+                    active_view["subprocess"] = handle
+            telemetry = _json(row["telemetry_json"], {}) if row else {}
             workers.append(
                 {
                     "id": worker_id,
@@ -543,12 +577,13 @@ def controller_projection(
                         )
                         or {"n": 0}
                     )["n"],
-                    "load": _json(row["telemetry_json"], {}).get("load")
-                    if row
-                    else None,
-                    "free_gb": _json(row["telemetry_json"], {}).get("free_gb")
-                    if row
-                    else None,
+                    "load": telemetry.get("load"),
+                    "free_gb": telemetry.get("free_gb"),
+                    "pressure": telemetry.get("pressure", "healthy"),
+                    "shed_to": telemetry.get("shed_to"),
+                    "max_load": configured.get("max_load"),
+                    "soft_load": configured.get("soft_load"),
+                    "min_free_gb": configured.get("min_free_gb"),
                     "environments": configured.get("environments", []),
                     "lease_seconds": lease_seconds,
                     "active": active_view,
@@ -641,6 +676,10 @@ def controller_projection(
             )
         disk = controller.disk_usage()
         disk["blocker"] = controller.disk_blocker()
+        try:
+            capacity_blockers = controller._worker_capacity_blockers()
+        except Exception:
+            capacity_blockers = []
         return {
             "schema": 1,
             "generated_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
@@ -656,6 +695,7 @@ def controller_projection(
                 "reason": dispatch_reason,
                 "pause": controller.store.get_op("pause"),
                 "drain": controller.store.get_op("drain"),
+                "capacity_blockers": capacity_blockers,
             },
             "items": items,
             "releases": releases,
@@ -686,5 +726,10 @@ def controller_projection(
                 "people": controller.cfg.humans,
                 "task_supervisor": controller.cfg.task_supervisor,
                 "subprocess": controller.subprocess_backend_status(),
+                "continuation": {
+                    "max_resumes": controller.cfg.max_resumes,
+                    "max_repairs": controller.cfg.max_repairs,
+                    "max_plan_revisions": controller.cfg.max_plan_revisions,
+                },
             },
         }

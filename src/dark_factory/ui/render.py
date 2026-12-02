@@ -45,6 +45,7 @@ VERB = {
     "plan": "planning",
     "critique": "critiquing",
     "implement": "building",
+    "remediate": "remediating",
     "command": "checking",
     "check": "checking",
     "review": "reviewing",
@@ -419,8 +420,11 @@ def decision_keys(item: dict[str, Any]) -> list[tuple[str, str]]:
         "human_review"
     ):
         return [("y", "accept"), ("n", "reject (asks why)"), ("↵", "open result")]
-    if status == "selected":
-        return [("y", "start planning"), ("↵", "open")]
+    if status in {"selected", "rejected", "failed", "cancelled"}:
+        return [
+            ("y", "start planning" if status == "selected" else "replan"),
+            ("↵", "open"),
+        ]
     if status == "interrupted":
         return [("y", "resume"), ("n", "stop (asks why)"), ("↵", "open")]
     return [("↵", "open")]
@@ -440,6 +444,15 @@ def worker_line(
         doing = Text(f"{VERB.get(active['kind'], active['kind'])} {title}", style=FG)
     else:
         doing = Text("idle", style=DIM)
+    capacity = (
+        f"load {worker.get('load', '—')} · free {worker.get('free_gb', '—')} GB · "
+        f"{worker.get('active_count', 0)}/{worker.get('max_parallel', 1)} active"
+    )
+    pressure = worker.get("pressure", "healthy")
+    if pressure != "healthy":
+        capacity += f" · {pressure}"
+        if pressure == "shedding" and worker.get("shed_to"):
+            capacity += f" -> {worker['shed_to']}"
     if offline:
         right = Text(
             f"offline {worker['age']}"
@@ -448,10 +461,7 @@ def worker_line(
             style=DIM,
         )
     else:
-        right = Text(
-            f"beat {worker['age']} · lease {worker.get('lease_seconds', '—')}s",
-            style=DIM,
-        )
+        right = Text(capacity, style=AMBER if pressure != "healthy" else DIM)
     left = Text.assemble(
         dot,
         cell(name, 16),
