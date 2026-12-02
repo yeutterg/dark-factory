@@ -84,7 +84,12 @@ def apply_limits(policy: dict) -> None:
     limits = _limits(policy)
     threads = _uid_thread_count()
     _, hard_limit = resource.getrlimit(resource.RLIMIT_NPROC)
-    desired = threads + limits["pids"]
+    # On a shared desktop UID (dozens/thousands of host threads), other desktop
+    # apps can spawn threads mid-run and trigger EAGAIN/SIGABRT inside V8/Bun if
+    # RLIMIT_NPROC sits right above the snapshot count. Keep strict limits["pids"]
+    # inside dedicated container UIDs, and add generous headroom on shared UIDs.
+    headroom = max(limits["pids"], 8192) if threads > 64 else limits["pids"]
+    desired = threads + headroom
     if hard_limit != resource.RLIM_INFINITY:
         desired = min(desired, hard_limit)
     nproc_limit = max(desired, limits["pids"])
