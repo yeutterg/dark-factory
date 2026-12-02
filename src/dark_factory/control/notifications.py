@@ -134,13 +134,11 @@ class NotificationMixin(ControllerCore):
                     request_id,
                     command.timeout_seconds,
                 )
-                if not result["ok"]:
-                    raise RuntimeError(
-                        result.get("error") or "notify adapter rejected event"
-                    )
             except Exception as exc:
                 self.store.execute(
-                    "DELETE FROM ops WHERE key=? AND value='pending'", (key,)
+                    """UPDATE ops SET value='ambiguous',at=?
+                    WHERE key=? AND value='pending'""",
+                    (now_iso(), key),
                 )
                 self.store.audit(
                     "controller",
@@ -149,6 +147,21 @@ class NotificationMixin(ControllerCore):
                         "entity": payload["entity_id"],
                         "event": payload["event"],
                         "error": str(exc)[:500],
+                    },
+                )
+                continue
+            if result["ok"] is False:
+                self.store.execute(
+                    "DELETE FROM ops WHERE key=? AND value='pending'", (key,)
+                )
+                self.store.audit(
+                    "controller",
+                    "notification.rejected",
+                    {
+                        "entity": payload["entity_id"],
+                        "event": payload["event"],
+                        "error": result.get("error")
+                        or "notify adapter rejected event",
                     },
                 )
                 continue
