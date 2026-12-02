@@ -504,6 +504,170 @@ def _env_lines_for_login(
     return []
 
 
+_COMMON_SOURCE_DIRS = (
+    "src",
+    "tests",
+    "test",
+    "app",
+    "components",
+    "packages",
+    "lib",
+    "crates",
+    "contracts",
+    "scripts",
+    "docs",
+    "hooks",
+    "utils",
+    "data",
+    "testing",
+    "cmd",
+    "pkg",
+    "internal",
+    "main",
+    "openapi",
+)
+
+
+def _detect_allowed_paths(checkout_path: Path, protected: list[str]) -> list[str]:
+    """Detect existing top-level source directories in a checkout, excluding protected paths."""
+    protected_set = set(protected)
+    found = [
+        name
+        for name in _COMMON_SOURCE_DIRS
+        if name not in protected_set and (checkout_path / name).is_dir()
+    ]
+    return found or ["src", "tests"]
+
+
+def _detect_checkout_checks(checkout_path: Path) -> dict[str, list[str]]:
+    """Auto-detect real build/lint/test commands for Python, Node/TS, Rust, Go, or shell repos."""
+    detected: dict[str, list[str]] = {}
+    bash = "/usr/bin/bash"
+
+    # Python
+    venv_pytest = checkout_path / ".venv" / "bin" / "pytest"
+    if venv_pytest.is_file():
+        detected["pytest"] = [str(venv_pytest.resolve()), "-q"]
+    elif (checkout_path / "pyproject.toml").is_file() or (
+        checkout_path / "pytest.ini"
+    ).is_file():
+        sibling_pytest = Path(sys.executable).parent / "pytest"
+        detected["pytest"] = [
+            str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
+            "-q",
+            "-o",
+            "cache_dir=/tmp/dark-factory-pytest-cache",
+        ]
+
+    # Node / JS / TS
+    pkg_json = checkout_path / "package.json"
+    if pkg_json.is_file():
+        try:
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8"))
+            scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+        except (OSError, json.JSONDecodeError):
+            scripts = None
+        if isinstance(scripts, dict) and scripts:
+            if (checkout_path / "yarn.lock").is_file():
+                runner = "yarn"
+            elif (checkout_path / "pnpm-lock.yaml").is_file():
+                runner = "pnpm"
+            else:
+                runner = "npm run"
+            for candidate in ("typecheck", "ts:check", "check-types"):
+                if candidate in scripts:
+                    detected["typecheck"] = [bash, "-c", f"{runner} {candidate}"]
+                    break
+            if "lint" in scripts:
+                detected["lint"] = [bash, "-c", f"{runner} lint"]
+            if "test" in scripts:
+                detected["test"] = [bash, "-c", f"{runner} test"]
+
+    # Rust
+    if (checkout_path / "Cargo.toml").is_file():
+        detected["cargo-fmt"] = [bash, "-c", "cargo fmt --all -- --check"]
+        detected["cargo-clippy"] = [
+            bash,
+            "-c",
+            "cargo clippy --workspace --all-targets -- -D warnings",
+        ]
+        detected["cargo-test"] = [bash, "-c", "cargo test --workspace"]
+
+    # Go
+    if (checkout_path / "go.mod").is_file():
+        detected["go-test"] = [bash, "-c", "go test ./..."]
+
+    # Repository pre-commit check script
+    pre_commit = checkout_path / "scripts" / "test" / "run_pre_commit_checks.sh"
+    if pre_commit.is_file():
+        detected["pre-commit"] = [bash, "scripts/test/run_pre_commit_checks.sh"]
+
+    return detected
+
+
+def _detect_host_toolchains(
+    checkout_path: Path | None = None, home: Path | None = None
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Detect read-only host toolchain directories (Rust, Node/mise, Go) for local-bwrap."""
+    root = (home or Path.home()).expanduser().resolve()
+    ro_binds: list[str] = []
+    extra_path: list[str] = []
+    toolchain_env: dict[str, str] = {}
+
+    def _add_ro(p: Path) -> None:
+        s = str(p)
+        if p.exists() and s not in ro_binds:
+            ro_binds.append(s)
+
+    def _add_path(p: Path) -> None:
+        s = str(p)
+        if p.is_dir() and s not in extra_path:
+            extra_path.append(s)
+
+    cargo_dir = root / ".cargo"
+    rustup_dir = root / ".rustup"
+    if cargo_dir.is_dir():
+        _add_ro(cargo_dir)
+        toolchain_env["CARGO_HOME"] = str(cargo_dir)
+        _add_path(cargo_dir / "bin")
+    if rustup_dir.is_dir():
+        _add_ro(rustup_dir)
+        toolchain_env["RUSTUP_HOME"] = str(rustup_dir)
+
+    mise_dir = root / ".local" / "share" / "mise"
+    if mise_dir.is_dir():
+        _add_ro(mise_dir)
+        toolchain_env["MISE_DATA_DIR"] = str(mise_dir)
+        # Prefer direct tool install bins (node, yarn, go, etc.) over shims inside bwrap
+        for tool in ("node", "yarn", "pnpm", "go"):
+            found = shutil.which(tool)
+            if not found:
+                continue
+            resolved = Path(found).resolve()
+            if resolved.is_relative_to(mise_dir):
+                _add_path(resolved.parent)
+        _add_path(mise_dir / "shims")
+
+    nvm_dir = root / ".nvm"
+    if nvm_dir.is_dir():
+        _add_ro(nvm_dir)
+        toolchain_env["NVM_DIR"] = str(nvm_dir)
+
+    local_bin = root / ".local" / "bin"
+    if local_bin.is_dir():
+        _add_ro(local_bin)
+        _add_path(local_bin)
+
+    if checkout_path is not None:
+        nm = (checkout_path / "node_modules").resolve()
+        if nm.is_dir():
+            _add_ro(nm)
+            toolchain_env["NODE_PATH"] = str(nm)
+            _add_path(nm / ".bin")
+
+    return ro_binds, extra_path, toolchain_env
+
+
 def _next_available_port(
     profiles_root: Path, *, exclude: Path | None = None, base: int = 8745
 ) -> int:
@@ -599,32 +763,9 @@ def build_profile_toml(
 
     driver_path = Path(linux_bwrap.__file__).resolve()
     driver_sha = hashlib.sha256(driver_path.read_bytes()).hexdigest()
-    writable = allowed_paths if allowed_paths else ["src", "tests"]
-    check_commands: dict[str, list[str]] = {}
-    if checks:
-        for cname, cargv in checks.items():
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", cname) or cname in {
-                "tracking",
-                "code_host",
-            }:
-                raise ValueError(f"invalid check command name: {cname!r}")
-            if not cargv or not all(isinstance(part, str) and part for part in cargv):
-                raise ValueError(f"check command {cname!r} needs a non-empty argv")
-            check_commands[cname] = list(cargv)
-    if check_argv:
-        check_commands["repo-check"] = list(check_argv)
-    elif not check_commands:
-        if checkout_path is not None and (checkout_path / ".venv/bin/pytest").is_file():
-            checks_cmd = [str((checkout_path / ".venv/bin/pytest").resolve()), "-q"]
-        else:
-            sibling_pytest = Path(sys.executable).parent / "pytest"
-            checks_cmd = [
-                str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
-                "-q",
-                "-o",
-                "cache_dir=/tmp/dark-factory-pytest-cache",
-            ]
-        check_commands["repo-check"] = checks_cmd
+    ro_binds, extra_path, toolchain_env = _detect_host_toolchains(
+        checkout_path=checkout_path
+    )
     protected = ["factory", ".github", ".factory-skill"]
     if checkout_path is not None:
         protected.extend(
@@ -639,6 +780,42 @@ def build_profile_toml(
             )
             if (checkout_path / name).is_file()
         )
+    writable = (
+        allowed_paths
+        if allowed_paths
+        else (
+            _detect_allowed_paths(checkout_path, protected)
+            if checkout_path is not None
+            else ["src", "tests"]
+        )
+    )
+    check_commands: dict[str, list[str]] = {}
+    if checks:
+        for cname, cargv in checks.items():
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", cname) or cname in {
+                "tracking",
+                "code_host",
+            }:
+                raise ValueError(f"invalid check command name: {cname!r}")
+            if not cargv or not all(isinstance(part, str) and part for part in cargv):
+                raise ValueError(f"check command {cname!r} needs a non-empty argv")
+            check_commands[cname] = list(cargv)
+    if check_argv:
+        check_commands["repo-check"] = list(check_argv)
+    elif not check_commands:
+        detected_checks = (
+            _detect_checkout_checks(checkout_path) if checkout_path is not None else {}
+        )
+        if detected_checks:
+            check_commands.update(detected_checks)
+        else:
+            sibling_pytest = Path(sys.executable).parent / "pytest"
+            check_commands["repo-check"] = [
+                str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
+                "-q",
+                "-o",
+                "cache_dir=/tmp/dark-factory-pytest-cache",
+            ]
 
     sandboxed_set = {normalize_harness_name(t) for t in (sandboxed_tools or [])}
     logins: dict[str, dict[str, str]] = {}
@@ -756,15 +933,28 @@ def build_profile_toml(
         f"harness_binaries = {{ {harness_bin_table} }}",
         f"self_sandbox_binaries = {_toml_list(self_sandbox_bins)}",
         f"driver_files = {{ {_toml_str(str(driver_path))} = {_toml_str(driver_sha)} }}",
-        "",
-        "[workers.local-worker]",
-        f"token_env = {_toml_str(worker_token_env)}",
-        'environments = ["local-bwrap"]',
-        "lease_seconds = 300",
-        "max_load = 4.0",
-        "",
-        "[role_routes]",
     ]
+    if ro_binds:
+        lines.append(f"ro_binds = {_toml_list(ro_binds)}")
+    if extra_path:
+        lines.append(f"extra_path = {_toml_list(extra_path)}")
+    if toolchain_env:
+        tc_table = ", ".join(
+            f"{_toml_str(k)} = {_toml_str(v)}" for k, v in sorted(toolchain_env.items())
+        )
+        lines.append(f"toolchain_env = {{ {tc_table} }}")
+    lines.extend(
+        [
+            "",
+            "[workers.local-worker]",
+            f"token_env = {_toml_str(worker_token_env)}",
+            'environments = ["local-bwrap"]',
+            "lease_seconds = 300",
+            "max_load = 4.0",
+            "",
+            "[role_routes]",
+        ]
+    )
     for role in ROLES:
         lines.append(f"{role} = {_toml_str(f'{resolved_roles[role]}-{role}')}")
     lines.append("")
@@ -852,6 +1042,8 @@ def build_profile_toml(
         "logins": {h: logins[h] for h in used_harnesses},
         "gh_login_mode": logins[CODE_HOST_CLI_TOOL].get("mode", "inherit"),
         "api_port": int(api_port),
+        "checks": list(check_commands),
+        "allowed_paths": list(writable),
     }
     return "\n".join(lines), meta
 

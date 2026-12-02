@@ -278,6 +278,9 @@ class CommandEnvironment(NativeEnvironment):
                 for k, v in (("cpu", 1), ("memory_mb", 512), ("pids", 128))
             },
         }
+        for opt_key in ("ro_binds", "extra_path", "toolchain_env"):
+            if self.recipe.get(opt_key):
+                descriptor[opt_key] = self.recipe[opt_key]
         self.descriptors[str(runtime.resolve())] = descriptor
         return [
             *self.recipe["argv"],

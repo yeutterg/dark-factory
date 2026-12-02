@@ -265,6 +265,7 @@ class PlanningMixin(ControllerCore):
             "rejected",
             "cancelled",
             "awaiting_approval",
+            "interrupted",
         }:
             raise ControllerError("work item is not eligible for a new proposal")
         if row["reserved_cents"]:
@@ -376,6 +377,17 @@ class PlanningMixin(ControllerCore):
                 )
             ]
             + [
+                {
+                    "at": event["at"],
+                    "actor": event["actor"],
+                    "answer": json.loads(event["payload_json"]).get("answer", ""),
+                }
+                for event in self.store.query(
+                    "SELECT * FROM audit WHERE action='operator.answer' AND json_extract(payload_json,'$.work_item_id')=? ORDER BY at,rowid",
+                    (work_item_id,),
+                )
+            ]
+            + [
                 {"attempt": attempt["id"], "findings": attempt["error"]}
                 for attempt in self.store.query(
                     "SELECT a.id,a.error FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.work_item_id=? AND j.kind IN ('critique','review') AND a.status='failed' ORDER BY a.started_at,a.rowid",
@@ -415,6 +427,11 @@ class PlanningMixin(ControllerCore):
                 datetime.now(UTC) + timedelta(seconds=self.cfg.max_seconds)
             ).isoformat(),
         }
+        self.store.execute(
+            "UPDATE interruptions SET outcome='superseded',actor=?,decided_at=? "
+            "WHERE root_id=? AND outcome IN ('pending','asked')",
+            (actor, now_iso(), work_item_id),
+        )
         self.store.execute(
             "UPDATE jobs SET status='superseded' WHERE work_item_id=? AND status IN ('blocked','ready','standby','interrupted')",
             (work_item_id,),
@@ -496,6 +513,54 @@ class PlanningMixin(ControllerCore):
             {"work_item_id": work_item_id, "version": version, "base": base},
         )
         return graph
+
+    @atomic
+    def answer(
+        self, work_item_id: str, message: str, actor: str = "operator"
+    ) -> dict[str, Any]:
+        """Record a human answer to a planner question and immediately replan."""
+        if not isinstance(message, str) or not message.strip():
+            raise ControllerError("an answer message is required")
+        text = message.strip()[:8000]
+        row = self.store.one("SELECT * FROM work_items WHERE id=?", (work_item_id,))
+        if not row:
+            raise ControllerError("work item not found")
+        self._require_root_scope(row)
+        if row["status"] not in {
+            "interrupted",
+            "awaiting_approval",
+            "failed",
+            "rejected",
+            "cancelled",
+        }:
+            raise ControllerError(
+                f"cannot answer while work is {row['status'].replace('_', ' ')}"
+            )
+        if self.store.one(
+            "SELECT a.id FROM attempts a JOIN jobs j ON a.job_id=j.id WHERE j.work_item_id=? "
+            f"AND a.status IN {sql_set(ACTIVE_ATTEMPT)}",
+            (work_item_id,),
+        ):
+            raise ControllerError("stop active attempts before answering")
+        self._require_human(actor, row)
+        self.store.audit(
+            actor,
+            "operator.answer",
+            {"work_item_id": work_item_id, "answer": text},
+        )
+        graph = self.start_planning(work_item_id, actor)
+        self.reconcile_continuations()
+        updated = self.store.one(
+            "SELECT plan_version, status FROM work_items WHERE id=?",
+            (work_item_id,),
+        )
+        assert updated is not None
+        return {
+            "work_item_id": work_item_id,
+            "status": updated["status"],
+            "plan_version": updated["plan_version"],
+            "jobs": [job.job_id for job in graph.jobs],
+        }
 
     @atomic
     def approve(self, work_item_id, actor, route_overrides=None):
@@ -636,7 +701,7 @@ class PlanningMixin(ControllerCore):
         ) or self.store.one("SELECT id FROM workers WHERE id=?", (actor,)):
             raise ControllerError("worker identities cannot make human decisions")
         humans = self.cfg.humans
-        simulation = json.loads(row["snapshot_json"])["simulation"]
+        simulation = json.loads(row["snapshot_json"] or "{}").get("simulation", False)
         if (humans or not simulation) and actor not in humans:
             raise ControllerError(
                 "human identity is not configured in operators.humans"

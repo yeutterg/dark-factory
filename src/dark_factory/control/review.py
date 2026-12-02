@@ -498,7 +498,7 @@ class ReviewMixin(ControllerCore):
                 else None,
             },
             "What changed": row["title"],
-            "What to review": "Exact candidate diff, canonical checks and fresh independent review in the archives.",
+            "What to review": "Review the code diff, automated test results, and independent review.",
             "What to test": [
                 {
                     "n": i + 1,
@@ -559,11 +559,15 @@ class ReviewMixin(ControllerCore):
             ]
             + ["external:" + name for name in external["remaining"]],
             "error": error,
-            "recommended_next_step": "Accepted candidate; retain the review and recovery artifacts."
+            "recommended_next_step": "Accepted and complete; review artifacts are saved."
             if row["status"] == "accepted"
-            else "Review exact candidate and record manual gates; merge remains a human action."
+            else "Review the changes and finish any manual checks; merging stays with you."
             if row["status"] == "awaiting_review"
-            else "Inspect saved work and failure evidence, reconcile cleanup, then replan.",
+            else f"Answer the planner's question to continue (dark-factory answer {wid} --message '...')."
+            if row["status"] == "interrupted" and plan.get("needs_input")
+            else f"Paused: resume with dark-factory continue-work {wid}, or stop and replan."
+            if row["status"] == "interrupted"
+            else "Check what failed, then replan to continue.",
         }
         self.store.execute(
             "UPDATE work_items SET packet_json=? WHERE id=?", (json.dumps(packet), wid)

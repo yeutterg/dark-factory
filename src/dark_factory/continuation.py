@@ -43,22 +43,22 @@ def describe(root, jobs, coverage, dispatch_reason=""):
         action = {
             "kind": "blocked",
             "reason": status,
-            "next_step": "Inspect retained evidence and create a revised proposal.",
+            "next_step": "Check what stopped this run, then replan to try again.",
         }
     elif status == "selected":
         action = {
             "kind": "human_plan",
-            "next_step": "Select planning for the complete root.",
+            "next_step": "Start planning this task.",
         }
     elif status == "interrupted":
         action = {
             "kind": "human_resume",
-            "next_step": "Resume the interrupted step from its saved work, or stop.",
+            "next_step": "Answer the question or resume the paused step, or stop it.",
         }
     elif status == "awaiting_approval":
         action = {
             "kind": "human_approval",
-            "next_step": "Review and approve the exact proposal.",
+            "next_step": "Review the plan and approve it so coding can start.",
         }
     elif status == "awaiting_review":
         if (
@@ -70,12 +70,12 @@ def describe(root, jobs, coverage, dispatch_reason=""):
                 "kind": "blocked",
                 "reason": "required automated evidence is missing",
                 "missing_evidence": automatic_missing,
-                "next_step": "Reconcile missing verification; do not accept this root.",
+                "next_step": "Some required checks did not finish; fix or replan before accepting.",
             }
         else:
             action = {
                 "kind": "human_review",
-                "next_step": "Inspect the exact candidate and record its required manual tests.",
+                "next_step": "Review the changes, finish any manual checks, and accept.",
             }
     elif any(w["state"] == "running" for w in work):
         action = {
@@ -86,7 +86,7 @@ def describe(root, jobs, coverage, dispatch_reason=""):
         action = {
             "kind": "blocked",
             "reason": dispatch_reason,
-            "next_step": "Resolve the stated dispatch constraint without expanding approved authority.",
+            "next_step": "Waiting on a pause, schedule, disk, or budget limit to clear.",
         }
     else:
         queued = [w["job_id"] for w in work if w["state"] == "queued"]
@@ -96,7 +96,7 @@ def describe(root, jobs, coverage, dispatch_reason=""):
             else {
                 "kind": "blocked",
                 "reason": "unfinished required work has no eligible assignment",
-                "next_step": "Reconcile dependencies or revise the proposal; the root remains incomplete.",
+                "next_step": "No step can run right now; check dependencies or replan.",
             }
         )
     return {

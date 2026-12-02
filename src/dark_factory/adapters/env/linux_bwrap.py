@@ -10,6 +10,10 @@ import shutil
 import stat
 from pathlib import Path
 
+from dark_factory.execution.policy import (
+    ALLOWED_TOOLCHAIN_ENV,
+    validate_ro_bind_path,
+)
 from dark_factory.protected import protected_paths
 
 
@@ -212,6 +216,26 @@ def sandbox_command(policy: dict, command: list[str]) -> list[str]:
         if not item_path.is_file():
             raise ValueError("immutable runtime input must exist")
         argv += ["--ro-bind", str(item_path), str(item_path)]
+    ro_binds = policy.get("ro_binds", [])
+    if not isinstance(ro_binds, list):
+        raise ValueError("ro_binds must be a list")
+    covered_ro = (Path("/usr"), Path("/etc"), workspace, runtime)
+    bound_ro: set[Path] = set()
+    for raw_bind in ro_binds:
+        clean_bind = validate_ro_bind_path(raw_bind)
+        target_path = Path(clean_bind)
+        if not target_path.exists():
+            continue
+        resolved_bind = target_path.resolve()
+        if any(resolved_bind.is_relative_to(root) for root in covered_ro):
+            continue
+        if target_path not in bound_ro:
+            argv += ["--ro-bind", str(target_path), str(target_path)]
+            bound_ro.add(target_path)
+        if resolved_bind != target_path and resolved_bind not in bound_ro:
+            argv += ["--ro-bind", str(resolved_bind), str(resolved_bind)]
+            bound_ro.add(resolved_bind)
+
     executable = Path(command[0])
     if executable.is_absolute():
         covered_roots = (Path("/usr"), Path("/etc"), workspace, runtime)
@@ -292,6 +316,41 @@ def sanitized_sandbox_env(env: dict[str, str]) -> dict[str, str]:
     }
 
 
+def sandbox_environment(policy: dict, base_env: dict[str, str]) -> dict[str, str]:
+    """Build sanitized sandbox environment with validated toolchain paths/vars."""
+    env = sanitized_sandbox_env(base_env)
+    toolchain_env = policy.get("toolchain_env", {})
+    if toolchain_env:
+        if not isinstance(toolchain_env, dict):
+            raise ValueError("toolchain_env must be an object")
+        for key, value in toolchain_env.items():
+            if (
+                not isinstance(key, str)
+                or key not in ALLOWED_TOOLCHAIN_ENV
+                or not isinstance(value, str)
+                or not value
+                or "\n" in value
+                or "\x00" in value
+            ):
+                raise ValueError(f"disallowed toolchain_env entry: {key!r}")
+            env[key] = value
+    if "CARGO_HOME" in env and "CARGO_TARGET_DIR" not in env and policy.get("runtime"):
+        env["CARGO_TARGET_DIR"] = str(
+            Path(policy["runtime"]).resolve() / "cargo-target"
+        )
+    extra_path = policy.get("extra_path", [])
+    if extra_path:
+        if not isinstance(extra_path, list) or any(
+            not isinstance(p, str) or not p.startswith("/") or ":" in p or "\n" in p
+            for p in extra_path
+        ):
+            raise ValueError("extra_path must be absolute directory paths")
+        existing = [p for p in env.get("PATH", "").split(":") if p]
+        merged = list(dict.fromkeys([*extra_path, *existing]))
+        env["PATH"] = ":".join(merged)
+    return env
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--factory-policy", required=True)
@@ -310,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         command = command[1:]
     invocation = sandbox_command(policy, command)
     apply_limits(policy)
-    os.execvpe(invocation[0], invocation, sanitized_sandbox_env(dict(os.environ)))
+    os.execvpe(invocation[0], invocation, sandbox_environment(policy, dict(os.environ)))
     return 2
 
 

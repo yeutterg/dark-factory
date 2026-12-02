@@ -3,6 +3,52 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
+
+ALLOWED_TOOLCHAIN_ENV = frozenset(
+    {
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CARGO_TARGET_DIR",
+        "GOPATH",
+        "GOMODCACHE",
+        "MISE_DATA_DIR",
+        "MISE_CONFIG_DIR",
+        "NVM_DIR",
+        "NODE_PATH",
+        "COREPACK_HOME",
+        "YARN_CACHE_FOLDER",
+        "NPM_CONFIG_CACHE",
+    }
+)
+FORBIDDEN_RO_BIND_PARTS = frozenset(
+    {".ssh", ".gnupg", ".aws", ".codex", ".claude", ".netrc", ".kube", ".config"}
+)
+FORBIDDEN_RO_BIND_ROOTS = frozenset(
+    {"/", "/home", "/root", "/proc", "/sys", "/dev", "/var", "/run", "/tmp"}
+)
+
+
+def validate_ro_bind_path(value: str) -> str:
+    """Validate an operator-declared read-only toolchain mount path."""
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or "\n" in value
+        or "\x00" in value
+    ):
+        raise ValueError("ro_binds entries must be absolute paths")
+    raw_path = Path(value)
+    if ".." in raw_path.parts:
+        raise ValueError("ro_binds entries cannot contain '..'")
+    norm = str(raw_path)
+    home = str(Path.home().resolve())
+    if norm in FORBIDDEN_RO_BIND_ROOTS or norm == home:
+        raise ValueError(f"ro_binds path {norm!r} is too broad")
+    parts = set(raw_path.parts)
+    if parts & FORBIDDEN_RO_BIND_PARTS:
+        raise ValueError(f"ro_binds path {norm!r} targets a sensitive directory")
+    return norm
 
 
 def effective_soft_load(settings: dict) -> float:
@@ -41,6 +87,9 @@ def validate_deployment(raw, routes):
             "harness_binaries",
             "self_sandbox_binaries",
             "command_binaries",
+            "ro_binds",
+            "extra_path",
+            "toolchain_env",
             "network",
             "daemon_host",
         }
@@ -117,6 +166,47 @@ def validate_deployment(raw, routes):
             raise ConfigError("self-sandbox binaries must be unique absolute paths")
         if self_sandbox and recipe["kind"] != "command":
             raise ConfigError("self-sandbox binaries require a command environment")
+        ro_binds = recipe.get("ro_binds", [])
+        if not isinstance(ro_binds, list) or len(set(ro_binds)) != len(ro_binds):
+            raise ConfigError("ro_binds must be a list of unique absolute paths")
+        for item in ro_binds:
+            try:
+                validate_ro_bind_path(item)
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+        if ro_binds and recipe["kind"] != "command":
+            raise ConfigError("ro_binds require a command environment")
+        extra_path = recipe.get("extra_path", [])
+        if (
+            not isinstance(extra_path, list)
+            or len(set(extra_path)) != len(extra_path)
+            or any(
+                not isinstance(v, str)
+                or not v.startswith("/")
+                or ":" in v
+                or "\n" in v
+                or ".." in Path(v).parts
+                for v in extra_path
+            )
+        ):
+            raise ConfigError("extra_path must be unique absolute directory paths")
+        if extra_path and recipe["kind"] != "command":
+            raise ConfigError("extra_path requires a command environment")
+        toolchain_env = recipe.get("toolchain_env", {})
+        if not isinstance(toolchain_env, dict) or any(
+            not isinstance(k, str)
+            or k not in ALLOWED_TOOLCHAIN_ENV
+            or not isinstance(v, str)
+            or not v
+            or "\n" in v
+            or "\x00" in v
+            for k, v in toolchain_env.items()
+        ):
+            raise ConfigError(
+                "toolchain_env keys must be allow-listed non-secret toolchain variables"
+            )
+        if toolchain_env and recipe["kind"] != "command":
+            raise ConfigError("toolchain_env requires a command environment")
         if recipe.get("command_binaries") and recipe["kind"] != "oci":
             raise ConfigError(
                 "portable command binaries require a digest-pinned OCI image"

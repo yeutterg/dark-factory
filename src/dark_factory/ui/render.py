@@ -252,6 +252,8 @@ def where(item: dict[str, Any]) -> Text:
     if status == "failed":
         return Text("stuck · your call", style=HAZARD)
     if kind == "human_resume":
+        if item.get("questions"):
+            return Text("needs your answer", style=AMBER)
         return Text("interrupted · resume?", style=AMBER)
     if kind == "blocked":
         if "allowance" in reason:
@@ -426,6 +428,12 @@ def decision_keys(item: dict[str, Any]) -> list[tuple[str, str]]:
             ("↵", "open"),
         ]
     if status == "interrupted":
+        if item.get("questions"):
+            return [
+                ("y", "answer & continue"),
+                ("n", "stop (asks why)"),
+                ("↵", "open"),
+            ]
         return [("y", "resume"), ("n", "stop (asks why)"), ("↵", "open")]
     return [("↵", "open")]
 

@@ -167,7 +167,7 @@ class ResultsMixin(ControllerCore):
                     )
             except BlockingQuestionError as exc:
                 ok = False
-                error = f"agent needs attention: {exc}"
+                error = str(exc)
                 plan_doc = json.loads(root["plan_json"] or "{}")
                 plan_doc["needs_input"] = exc.questions
                 packet = json.loads(root["packet_json"] or root["plan_json"] or "{}")

@@ -108,6 +108,11 @@ class Worker:
             "allowed_paths": snapshot["source"]["allowed_paths"],
             "protected_paths": snapshot["source"].get("protected_paths", []),
             "checks": snapshot["source"]["checks"],
+            "check_commands": {
+                name: {"argv": snapshot["bindings"][name]["argv"]}
+                for name in snapshot["source"]["checks"]
+                if name in snapshot.get("bindings", {})
+            },
             "manual_gates": snapshot["manual_acceptance"],
             "routes": snapshot["policy"]["routes"],
             "spending_ceiling_cents": root["spending_ceiling_cents"],
