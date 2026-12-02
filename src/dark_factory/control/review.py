@@ -467,6 +467,7 @@ class ReviewMixin(ControllerCore):
             "simulation": snapshot["simulation"],
             "ready_to_merge": False,
             "status": row["status"],
+            "needs_input": plan.get("needs_input", []),
             "acceptance": acceptance_record,
             "exec_summary": {
                 "outcome": row["status"],

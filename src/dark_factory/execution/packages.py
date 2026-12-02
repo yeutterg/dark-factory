@@ -11,7 +11,7 @@ import posixpath
 import tarfile
 from pathlib import PurePosixPath
 
-MAX_BYTES = 64 * 1024 * 1024
+MAX_BYTES = 512 * 1024 * 1024
 
 
 def identity(value):

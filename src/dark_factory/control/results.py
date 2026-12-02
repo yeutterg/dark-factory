@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dark_factory import artifacts
 from dark_factory.control.base import ControllerCore, ControllerError, atomic
-from dark_factory.control.roles import parse_role
+from dark_factory.control.roles import BlockingQuestionError, parse_role
 from dark_factory.models import ACTIVE_ATTEMPT
 from dark_factory.resume_policy import is_interruption
 from dark_factory.store import new_id, now_iso
@@ -165,6 +165,17 @@ class ResultsMixin(ControllerCore):
                     error = "blocking independent findings: " + json.dumps(
                         parsed["findings"]
                     )
+            except BlockingQuestionError as exc:
+                ok = False
+                error = f"agent needs attention: {exc}"
+                plan_doc = json.loads(root["plan_json"] or "{}")
+                plan_doc["needs_input"] = exc.questions
+                packet = json.loads(root["packet_json"] or root["plan_json"] or "{}")
+                packet["needs_input"] = exc.questions
+                self.store.execute(
+                    "UPDATE work_items SET plan_json=?,packet_json=? WHERE id=?",
+                    (json.dumps(plan_doc), json.dumps(packet), root["id"]),
+                )
             except (ValueError, KeyError, TypeError) as exc:
                 ok = False
                 error = f"invalid role result: {exc}"

@@ -156,6 +156,8 @@ class ExecutionService:
             self.ctrl.recover("execution-supervisor")
             self.ctrl.settle_interruptions("execution-supervisor")
             self.ctrl.completeness_tick()
+        pack_error: str | None = None
+        assignment_result: dict | None = None
         with self.store.transaction():
             caps = self._capabilities(worker)
             valid, _available = self._parse_capacity(worker, capacity)
@@ -244,27 +246,34 @@ class ExecutionService:
                 publish()
             except ValueError as exc:
                 # A tree that cannot be packaged is a recorded failure of this
-                # attempt, not a claim that waits for its lease to expire.
+                # attempt, not a claim that waits for its lease to expire. Record
+                # the failure and let the transaction commit before raising!
                 shutil.rmtree(directory, ignore_errors=True)
+                pack_error = f"package refused at pack time: {exc}"
                 self.ctrl.finish_attempt(
                     claimed["attempt_id"],
                     False,
                     "",
                     0,
                     None,
-                    error=f"package refused at pack time: {exc}",
+                    error=pack_error,
                 )
-                raise ControllerError(f"package refused at pack time: {exc}") from exc
-            from datetime import datetime, timedelta
+            else:
+                from datetime import datetime, timedelta
 
-            row = self._owned(worker, claimed["attempt_id"])
-            until = min(
-                datetime.fromisoformat(row["deadline"]),
-                datetime.now(UTC)
-                + timedelta(seconds=claimed["inputs"]["lease_seconds"]),
-            )
-            self.ctrl.set_lease(row["job_id"], until)
-            return json.loads((directory / "assignment.json").read_text())
+                row = self._owned(worker, claimed["attempt_id"])
+                until = min(
+                    datetime.fromisoformat(row["deadline"]),
+                    datetime.now(UTC)
+                    + timedelta(seconds=claimed["inputs"]["lease_seconds"]),
+                )
+                self.ctrl.set_lease(row["job_id"], until)
+                assignment_result = json.loads(
+                    (directory / "assignment.json").read_text()
+                )
+        if pack_error is not None:
+            raise ControllerError(pack_error)
+        return assignment_result
 
     def _assignment(self, claimed):
         snapshot = claimed["snapshot"]

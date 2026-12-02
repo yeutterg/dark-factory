@@ -109,7 +109,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_init_profile.add_argument("--output", type=Path, default=None)
     p_init_profile.add_argument("--state-dir", type=Path, default=None)
     p_init_profile.add_argument("--machine", type=Path, default=None)
-    p_init_profile.add_argument("--port", type=int, default=8745)
+    p_init_profile.add_argument("--port", type=int, default=None)
+    p_init_profile.add_argument(
+        "--check-cmd",
+        default="",
+        help="Shell command for [commands.repo-check] (executed via /usr/bin/bash -c)",
+    )
+    p_init_profile.add_argument(
+        "--check",
+        action="append",
+        default=[],
+        metavar="NAME=CMD",
+        help="Repeatable named check command (e.g. --check cargo-test='cargo test --workspace')",
+    )
     p_init_profile.add_argument(
         "--backend", choices=["rex", "herdr", "direct"], default=""
     )
@@ -548,6 +560,14 @@ def _dispatch(args: argparse.Namespace) -> int:
             for r in ("planner", "critic", "coder", "reviewer")
             if getattr(args, f"{r}_model")
         }
+        check_argv = ["/usr/bin/bash", "-c", args.check_cmd] if args.check_cmd else None
+        named_checks: dict[str, list[str]] = {}
+        for entry in args.check or []:
+            name, sep, cmd = entry.partition("=")
+            name, cmd = name.strip(), cmd.strip()
+            if not sep or not name or not cmd:
+                raise ConfigError("--check must use NAME=CMD format")
+            named_checks[name] = ["/usr/bin/bash", "-c", cmd]
         result = init_profile(
             args.repo,
             checkout_path=args.checkout,
@@ -562,6 +582,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             role_harnesses=role_h or None,
             role_models=role_m or None,
             allowed_paths=args.allow_path or None,
+            check_argv=check_argv,
+            checks=named_checks or None,
             sandboxed_tools=args.sandboxed or None,
             interactive=args.interactive,
             force=args.force,

@@ -504,6 +504,29 @@ def _env_lines_for_login(
     return []
 
 
+def _next_available_port(
+    profiles_root: Path, *, exclude: Path | None = None, base: int = 8745
+) -> int:
+    """Choose the lowest unused loopback API port across sibling profiles."""
+    used: set[int] = set()
+    excluded = exclude.resolve() if exclude is not None else None
+    if profiles_root.is_dir():
+        for candidate in profiles_root.glob("*/factory.toml"):
+            try:
+                if excluded is not None and candidate.resolve() == excluded:
+                    continue
+                raw = tomllib.loads(candidate.read_text(encoding="utf-8"))
+                port = raw.get("runtime", {}).get("api_port")
+                if isinstance(port, int) and 1 <= port <= 65535:
+                    used.add(port)
+            except (OSError, tomllib.TOMLDecodeError):
+                continue
+    port = base
+    while port in used and port < 65535:
+        port += 1
+    return port
+
+
 def build_profile_toml(
     repo: str,
     *,
@@ -518,6 +541,7 @@ def build_profile_toml(
     role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
     check_argv: list[str] | None = None,
+    checks: dict[str, list[str]] | None = None,
     machine_config: dict[str, Any] | None = None,
     sandboxed_tools: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -576,18 +600,31 @@ def build_profile_toml(
     driver_path = Path(linux_bwrap.__file__).resolve()
     driver_sha = hashlib.sha256(driver_path.read_bytes()).hexdigest()
     writable = allowed_paths if allowed_paths else ["src", "tests"]
+    check_commands: dict[str, list[str]] = {}
+    if checks:
+        for cname, cargv in checks.items():
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", cname) or cname in {
+                "tracking",
+                "code_host",
+            }:
+                raise ValueError(f"invalid check command name: {cname!r}")
+            if not cargv or not all(isinstance(part, str) and part for part in cargv):
+                raise ValueError(f"check command {cname!r} needs a non-empty argv")
+            check_commands[cname] = list(cargv)
     if check_argv:
-        checks_cmd = check_argv
-    elif checkout_path is not None and (checkout_path / ".venv/bin/pytest").is_file():
-        checks_cmd = [str((checkout_path / ".venv/bin/pytest").resolve()), "-q"]
-    else:
-        sibling_pytest = Path(sys.executable).parent / "pytest"
-        checks_cmd = [
-            str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
-            "-q",
-            "-o",
-            "cache_dir=/tmp/dark-factory-pytest-cache",
-        ]
+        check_commands["repo-check"] = list(check_argv)
+    elif not check_commands:
+        if checkout_path is not None and (checkout_path / ".venv/bin/pytest").is_file():
+            checks_cmd = [str((checkout_path / ".venv/bin/pytest").resolve()), "-q"]
+        else:
+            sibling_pytest = Path(sys.executable).parent / "pytest"
+            checks_cmd = [
+                str(sibling_pytest) if sibling_pytest.is_file() else "pytest",
+                "-q",
+                "-o",
+                "cache_dir=/tmp/dark-factory-pytest-cache",
+            ]
+        check_commands["repo-check"] = checks_cmd
     protected = ["factory", ".github", ".factory-skill"]
     if checkout_path is not None:
         protected.extend(
@@ -704,7 +741,7 @@ def build_profile_toml(
         'revision = "main"',
         f"allowed_paths = {_toml_list(writable)}",
         f"protected_paths = {_toml_list(protected)}",
-        'checks = ["repo-check"]',
+        f"checks = {_toml_list(list(check_commands))}",
         "require_live_evidence = true",
         "",
         "[environments.local-bwrap]",
@@ -786,12 +823,17 @@ def build_profile_toml(
             f"argv = {_toml_list([sys.executable, '-m', 'dark_factory', 'adapter', 'github-codehost'])}",
             "timeout_seconds = 30",
             "",
-            "[commands.repo-check]",
-            f"argv = {_toml_list(checks_cmd)}",
-            "timeout_seconds = 300",
-            "",
         ]
     )
+    for cname, cargv in check_commands.items():
+        lines.extend(
+            [
+                f"[commands.{_toml_str(cname) if '.' in cname else cname}]",
+                f"argv = {_toml_list(cargv)}",
+                "timeout_seconds = 300",
+                "",
+            ]
+        )
 
     meta = {
         "repo": repo,
@@ -993,7 +1035,7 @@ def init_profile(
     output_path: Path | None = None,
     state_dir: Path | None = None,
     machine_path: Path | None = None,
-    api_port: int = 8745,
+    api_port: int | None = None,
     backend: str = "",
     rex_session: str = "",
     harness: str = "",
@@ -1001,6 +1043,7 @@ def init_profile(
     role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
     check_argv: list[str] | None = None,
+    checks: dict[str, list[str]] | None = None,
     sandboxed_tools: list[str] | None = None,
     interactive: bool = False,
     force: bool = False,
@@ -1065,12 +1108,29 @@ def init_profile(
         raise FileExistsError(
             f"profile already exists at {resolved_output} (pass --force to overwrite)"
         )
+    chosen_port = api_port
+    if chosen_port is None:
+        if resolved_output.exists():
+            try:
+                existing_port = (
+                    tomllib.loads(resolved_output.read_text(encoding="utf-8"))
+                    .get("runtime", {})
+                    .get("api_port")
+                )
+                if isinstance(existing_port, int) and 1 <= existing_port <= 65535:
+                    chosen_port = existing_port
+            except (OSError, tomllib.TOMLDecodeError):
+                chosen_port = None
+        if chosen_port is None:
+            chosen_port = _next_available_port(
+                resolved_output.parent.parent, exclude=resolved_output
+            )
     content, meta = build_profile_toml(
         repo,
         checkout_path=resolved_checkout,
         remote_url=remote_url,
         state_dir=resolved_state,
-        api_port=api_port,
+        api_port=chosen_port,
         backend=backend,
         rex_session=rex_session,
         harness=harness,
@@ -1078,6 +1138,7 @@ def init_profile(
         role_models=role_m or None,
         allowed_paths=allowed_paths,
         check_argv=check_argv,
+        checks=checks,
         machine_config=machine,
         sandboxed_tools=sandboxed or None,
     )
