@@ -48,17 +48,34 @@ def test_notifications_are_deduplicated_and_failures_are_retryable(
     store.execute("UPDATE work_items SET status='failed' WHERE id=?", (wid,))
     attempts = 0
 
-    def fail_once(*args):
+    def reject_once(*args):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise OSError("offline")
+            return {"ok": False, "error": "rejected"}
         return {"ok": True, "evidence": {"delivered": True}}
 
-    monkeypatch.setattr(ctrl.runner, "run_json", fail_once)
+    monkeypatch.setattr(ctrl.runner, "run_json", reject_once)
     assert ctrl.notification_tick() == 0
     assert ctrl.notification_tick() == 1
     assert attempts == 2
+
+    store.execute("UPDATE work_items SET status='interrupted' WHERE id=?", (wid,))
+    attempts = 0
+
+    def ambiguous(*args):
+        nonlocal attempts
+        attempts += 1
+        raise OSError("delivery status unknown")
+
+    monkeypatch.setattr(ctrl.runner, "run_json", ambiguous)
+    assert ctrl.notification_tick() == 0
+    assert ctrl.notification_tick() == 0
+    assert attempts == 1
+    assert (
+        store.one("SELECT value FROM ops WHERE value='ambiguous'")["value"]
+        == "ambiguous"
+    )
     store.close()
 
 

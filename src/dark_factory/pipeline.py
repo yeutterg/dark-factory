@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
@@ -342,6 +343,17 @@ IMPLICIT_INPUTS: dict[str, tuple[str, ...]] = {
 }
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 INLINE_FLAGS = {"-c", "-e", "-p", "--eval", "-m"}
+CONFIG_FLAGS = {
+    "-c",
+    "--config",
+    "--config-file",
+    "--rootdir",
+    "--confcutdir",
+    "-f",
+    "--file",
+    "--rcfile",
+    "--settings",
+}
 SCRIPT_SUFFIXES = (
     ".py",
     ".sh",
@@ -364,6 +376,15 @@ def _covered(path: str, protected: list[str]) -> bool:
     return any(clean == p or clean.startswith(p.rstrip("/") + "/") for p in protected)
 
 
+def _is_config_flag(tool: str, flag: str) -> bool:
+    """Whether *flag* names a repository configuration input for *tool*."""
+    # Both shells and Python use -c for inline programs.  Other tools (notably
+    # pytest) use the same spelling for a configuration file.
+    return flag in CONFIG_FLAGS and not (
+        flag == "-c" and (tool in SHELLS or tool.startswith("python"))
+    )
+
+
 def unprotected_steps(
     pipeline_stages: dict[str, Stage],
     protected: list[str],
@@ -379,6 +400,9 @@ def unprotected_steps(
     base commit, used to find implicit inputs that actually exist.
     """
     problems: set[str] = set()
+    tracked_paths = {
+        PurePosixPath(path).as_posix().removeprefix("./") for path in tracked or ()
+    }
 
     def need(path: str) -> None:
         if not _covered(path, protected):
@@ -390,16 +414,44 @@ def unprotected_steps(
             if "/" in argv[0] and not argv[0].startswith("/"):
                 need(argv[0])
             if head in SHELLS and "-c" in argv:
-                for token in PATH_TOKEN.findall(argv[argv.index("-c") + 1]):
+                command = argv[argv.index("-c") + 1]
+                for token in PATH_TOKEN.findall(command):
                     if not token.startswith("/"):
                         need(token)
+                try:
+                    command_tokens = shlex.split(command)
+                except ValueError:
+                    command_tokens = command.split()
+                for before, token in zip(
+                    command_tokens, command_tokens[1:], strict=False
+                ):
+                    if before in {"source", "."} and not token.startswith("/"):
+                        need(token)
             for before, element in zip(argv, argv[1:], strict=False):
-                if before in INLINE_FLAGS:
-                    continue  # inline code or a module name, not a file; the shell case is scanned above
+                if before in INLINE_FLAGS and not _is_config_flag(head, before):
+                    # Inline code or a module name, not a file. Shell code is
+                    # scanned separately above.
+                    continue
                 if element.startswith(("-", "/")) or "://" in element:
                     continue
-                if "/" in element or element.endswith(SCRIPT_SUFFIXES):
+                clean = PurePosixPath(element).as_posix().removeprefix("./")
+                if (
+                    _is_config_flag(head, before)
+                    or clean in tracked_paths
+                    or "/" in element
+                    or element.endswith(SCRIPT_SUFFIXES)
+                ):
                     need(element)
+            for element in argv[1:]:
+                flag, separator, target = element.partition("=")
+                if (
+                    separator
+                    and _is_config_flag(head, flag)
+                    and target
+                    and not target.startswith("/")
+                    and "://" not in target
+                ):
+                    need(target)
             tool = head
             if head.startswith("python") and len(argv) > 2 and argv[1] == "-m":
                 tool = argv[2]

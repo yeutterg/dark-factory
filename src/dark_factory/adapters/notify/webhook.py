@@ -53,16 +53,29 @@ def handle(request: dict, url: str, kind: str, timeout: float = 10.0) -> dict:
         raise ContractError("remote notification URL must use HTTPS")
     message = _message(item)
     if kind == "slack":
-        body = {"text": message}
+        body = {"text": message, "request_id": request["request_id"]}
     elif kind == "discord":
-        body = {"content": message}
+        body = {"content": message, "request_id": request["request_id"]}
     elif kind == "ntfy":
-        body = {"topic": item["repo"], "title": item["title"], "message": message}
+        body = {
+            "topic": item["repo"],
+            "title": item["title"],
+            "message": message,
+            "request_id": request["request_id"],
+        }
     else:
-        body = item
+        body = {**item, "request_id": request["request_id"]}
     data = json.dumps(body).encode()
     response = build_opener(_NoRedirect()).open(
-        Request(url, data, {"Content-Type": "application/json"}), timeout=timeout
+        Request(
+            url,
+            data,
+            {
+                "Content-Type": "application/json",
+                "X-Idempotency-Key": request["request_id"],
+            },
+        ),
+        timeout=timeout,
     )
     try:
         response.read(4097)
