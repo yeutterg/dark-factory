@@ -482,6 +482,7 @@ class ReviewMixin(ControllerCore):
                     )
                 ],
                 "candidate": candidate_map,
+                "commits": candidate_map.get(row["repo"], {}).get("commits", []),
                 "next_action": self.continuation(wid)["next_action"],
                 "remaining_manual_steps": [
                     name

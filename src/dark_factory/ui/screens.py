@@ -1383,6 +1383,31 @@ class IssueScreen(FactoryScreen):
         if not patch:
             self.file_offsets = []
             return Text("No changes yet. The build step makes them.", style=r.DIM)
+        commits = (item.get("candidates") or {}).get(item.get("repo") or "", {}).get(
+            "commits"
+        ) or []
+        parts: list[RenderableType] = []
+        prefix_lines = 0
+        if commits:
+            commit_block = Text(f"{len(commits)} commit(s)\n", style=f"bold {r.DIM}")
+            prefix_lines += 1
+            for entry in commits:
+                short_sha = str(entry.get("short_sha") or entry.get("sha", "")[:7])
+                subject = str(entry.get("subject") or "").strip()
+                commit_block.append(f"  {short_sha} ", style=r.BLUE)
+                commit_block.append(f"{subject}\n", style=r.FG)
+                prefix_lines += 1
+                body_lines = [
+                    line.strip()
+                    for line in str(entry.get("body") or "").splitlines()
+                    if line.strip()
+                ]
+                for b in body_lines[:4]:
+                    commit_block.append(f"    {b}\n", style=r.DIM)
+                    prefix_lines += 1
+            commit_block.append("\n")
+            prefix_lines += 1
+            parts.append(commit_block)
         files = _diff_files(patch)
         listing = Text()
         for index, entry in enumerate(files):
@@ -1392,9 +1417,10 @@ class IssueScreen(FactoryScreen):
             listing.append(f"-{entry['minus']}".rjust(6) + "\n", style=r.HAZARD)
         diff, offsets = _diff_text(patch)
         header = Text(f"{len(files)} files changed\n", style=r.DIM)
-        base = 1 + len(files) + 1
+        base = prefix_lines + 1 + len(files) + 1
         self.file_offsets = [base + offset for offset in offsets]
-        return Group(header, listing, diff)
+        parts.extend([header, listing, diff])
+        return Group(*parts)
 
     def _checks(self, item: dict[str, Any]) -> RenderableType:
         rows = [e for e in item.get("evidence", []) if e["kind"] != "review"]

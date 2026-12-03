@@ -200,6 +200,11 @@ class ResultsMixin(ControllerCore):
                                     "base": candidate["base"],
                                     "archive": archive_path,
                                     "diff_sha256": candidate["diff_sha256"],
+                                    **(
+                                        {"commits": candidate["commits"]}
+                                        if candidate.get("commits")
+                                        else {}
+                                    ),
                                 }
                             }
                         ),
@@ -223,6 +228,11 @@ class ResultsMixin(ControllerCore):
                                     "base": candidate["base"],
                                     "archive": archive_path,
                                     "diff_sha256": candidate["diff_sha256"],
+                                    **(
+                                        {"commits": candidate["commits"]}
+                                        if candidate.get("commits")
+                                        else {}
+                                    ),
                                 }
                             }
                         ),
