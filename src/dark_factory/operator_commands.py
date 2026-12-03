@@ -97,6 +97,13 @@ COMMANDS: dict[str, OperatorCommand] = {
             render=_pretty,
         ),
         OperatorCommand(
+            "handoff",
+            lambda c, p, a: c.handoff(p["work_item_id"], p.get("version")),
+            ("work_item_id", "version"),
+            render=lambda result: (result["markdown"].rstrip("\n"), 0),
+            contributor=True,
+        ),
+        OperatorCommand(
             "approve",
             lambda c, p, a: {
                 "digest": c.approve(

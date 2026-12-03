@@ -668,6 +668,36 @@ def _detect_host_toolchains(
     return ro_binds, extra_path, toolchain_env
 
 
+def _detect_tiered_role_harnesses(preferred_coder: str = "") -> dict[str, str]:
+    """Pair a frontier reasoning harness (plan/critique/review) with a fast coder harness."""
+    installed = {
+        name
+        for name, info in _HARNESS_DEFAULTS.items()
+        if shutil.which(str(info["binary"]))
+    }
+    frontier = next(
+        (name for name in ("claude-code", "codex", "agy") if name in installed),
+        "claude-code",
+    )
+    coder_norm = normalize_harness_name(preferred_coder)
+    if (
+        coder_norm in _HARNESS_DEFAULTS
+        and not _HARNESS_DEFAULTS[coder_norm]["read_only"]
+    ):
+        fast_coder = coder_norm
+    else:
+        fast_coder = next(
+            (name for name in ("agy", "pi", "codex") if name in installed),
+            _detect_default_coder_harness(),
+        )
+    return {
+        "planner": frontier,
+        "critic": frontier,
+        "coder": fast_coder,
+        "reviewer": frontier,
+    }
+
+
 def _next_available_port(
     profiles_root: Path, *, exclude: Path | None = None, base: int = 8745
 ) -> int:
@@ -701,6 +731,7 @@ def build_profile_toml(
     backend: str = "",
     rex_session: str = "",
     harness: str = "",
+    tiered: bool = False,
     role_harnesses: dict[str, str] | None = None,
     role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
@@ -737,10 +768,15 @@ def build_profile_toml(
     worker_token_env = f"{project_prefix}_WORKER_TOKEN"
 
     default_coder = _detect_default_coder_harness(harness)
+    tiered_defaults = _detect_tiered_role_harnesses(harness) if tiered else {}
     resolved_roles: dict[str, str] = {}
     for role in ROLES:
         override = (role_harnesses or {}).get(role, "")
-        norm = normalize_harness_name(override) if override else default_coder
+        norm = (
+            normalize_harness_name(override)
+            if override
+            else tiered_defaults.get(role, default_coder)
+        )
         if norm not in _HARNESS_DEFAULTS:
             raise ValueError(f"unsupported harness for {role}: {norm!r}")
         if role == "coder" and _HARNESS_DEFAULTS[norm]["read_only"]:
@@ -836,7 +872,7 @@ def build_profile_toml(
         f"# Isolated Dark Factory profile for {repo} (keep untracked outside the repo).",
         "schema_version = 1",
         f"repositories = [{_toml_str(repo)}]",
-        'skills = ["@archive-before-delete", "@redesign"]',
+        'skills = ["@archive-before-delete", "@redesign", "@simplify-diff"]',
         "date_exceptions = []",
         "",
         "[project]",
@@ -1231,6 +1267,7 @@ def init_profile(
     backend: str = "",
     rex_session: str = "",
     harness: str = "",
+    tiered: bool = False,
     role_harnesses: dict[str, str] | None = None,
     role_models: dict[str, str] | None = None,
     allowed_paths: list[str] | None = None,
@@ -1326,6 +1363,7 @@ def init_profile(
         backend=backend,
         rex_session=rex_session,
         harness=harness,
+        tiered=tiered,
         role_harnesses=role_h or None,
         role_models=role_m or None,
         allowed_paths=allowed_paths,

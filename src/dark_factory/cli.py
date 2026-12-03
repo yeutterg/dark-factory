@@ -129,6 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_init_profile.add_argument(
         "--harness", choices=["codex", "claude", "claude-code", "agy", "pi"], default=""
     )
+    p_init_profile.add_argument(
+        "--tiered",
+        action="store_true",
+        help="Pair a frontier reasoning harness for plan/critique/review with a fast coder harness",
+    )
     p_init_profile.add_argument("--planner-harness", default="")
     p_init_profile.add_argument("--critic-harness", default="")
     p_init_profile.add_argument("--coder-harness", default="")
@@ -425,6 +430,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_proposal = sub.add_parser("proposal")
     p_proposal.add_argument("work_item_id")
     p_proposal.add_argument("--version", type=int)
+    p_handoff = sub.add_parser(
+        "handoff",
+        help="Render a clean Markdown handoff prompt for another trusted agent",
+    )
+    p_handoff.add_argument("work_item_id")
+    p_handoff.add_argument("--version", type=int)
+    p_handoff.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional path to save the Markdown handoff artifact",
+    )
     p_review = sub.add_parser("review")
     p_review.add_argument("work_item_id")
     p_tui = sub.add_parser("tui", help="Open the controller operator console")
@@ -591,6 +608,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             backend=args.backend,
             rex_session=args.rex_session,
             harness=args.harness,
+            tiered=args.tiered,
             role_harnesses=role_h or None,
             role_models=role_m or None,
             allowed_paths=args.allow_path or None,
@@ -787,7 +805,11 @@ def _dispatch(args: argparse.Namespace) -> int:
         text, code = command.render(result)
         # Same output and exit status as the local command.
         if text is not None:
-            print(text)
+            if args.cmd == "handoff" and getattr(args, "output", None):
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(text + "\n", encoding="utf-8")
+            else:
+                print(text)
         return code
 
     if api_url:
@@ -821,7 +843,11 @@ def _dispatch(args: argparse.Namespace) -> int:
             )
             text, code = command.render(result)
             if text is not None:
-                print(text)
+                if args.cmd == "handoff" and getattr(args, "output", None):
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    args.output.write_text(text + "\n", encoding="utf-8")
+                else:
+                    print(text)
             return code
         if args.cmd == "backup":
             from dark_factory.artifacts import backup
