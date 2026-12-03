@@ -21,6 +21,7 @@ TOOLS = {
     "work_status": ("work-status", ("work_item_id",)),
     "work_wait": ("work-wait", ("work_item_id", "until_states", "timeout_seconds")),
     "work_review_bundle": ("work-review-bundle", ("work_item_id",)),
+    "work_handoff": ("handoff", ("work_item_id",)),
     "work_feedback": ("work-feedback", ("work_item_id", "findings")),
     "ui_open": ("ui-open", ("mode", "work_item_id", "backend")),
 }
@@ -43,6 +44,7 @@ DESCRIPTIONS = {
     "work_status": "Show current work item stage, blockers, and next_step guidance.",
     "work_wait": "Wait (up to 20s per call) for a work item to reach a target state.",
     "work_review_bundle": "Fetch the commit-bound diff and verification bundle for review.",
+    "work_handoff": "Export the approved plan as a clean Markdown handoff prompt for another trusted agent.",
     "work_feedback": "Submit structured review findings for bounded remediation.",
     "ui_open": "Open the Dark Factory TUI or browser UI, optionally at a work item.",
 }

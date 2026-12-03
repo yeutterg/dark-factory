@@ -17,7 +17,7 @@ from dark_factory import artifacts
 from dark_factory.adapters.decision.completion_reviewer import evaluate_completion
 from dark_factory.adapters.env.native import NativeEnvironment, process_environment
 from dark_factory.adapters.env.registry import environment_for
-from dark_factory.adapters.git.local import capture, git
+from dark_factory.adapters.git.local import capture, format_commit_message, git
 from dark_factory.adapters.harness.external import ExternalHarness
 from dark_factory.adapters.harness.registry import (
     adapter_for,
@@ -122,9 +122,28 @@ class Worker:
         if kind == "plan":
             common["selected_work"] = {"title": root["title"], "body": root["body"]}
         else:
-            common["approved_requirements"] = json.loads(root["plan_json"])
-            if kind == "review":
-                common["approved_requirements"].pop("selected_work", None)
+            req = json.loads(root["plan_json"])
+            if kind == "implement":
+                # Keep the implementer brief focused and high-signal: strip
+                # controller-internal routing, budget, and policy metadata.
+                for noisy in (
+                    "kind",
+                    "simulation",
+                    "permitted_routes",
+                    "permitted_routes_by_role",
+                    "route_overrides",
+                    "effective_routes",
+                    "execution_mode",
+                    "remediation",
+                    "repair_policy",
+                    "spending_ceiling_cents",
+                    "commands",
+                    "decision",
+                ):
+                    req.pop(noisy, None)
+            elif kind == "review":
+                req.pop("selected_work", None)
+            common["approved_requirements"] = req
         if claimed["spec"].get("repair"):
             targeted_repair = []
             for job in self.controller.jobs(root["id"]):
@@ -742,12 +761,32 @@ class Worker:
                                         "error": str(exc)[:500],
                                     },
                                 )
+                    summary_bullets: list[str] = []
+                    if isinstance(report, dict):
+                        if (
+                            isinstance(report.get("summary"), str)
+                            and report["summary"].strip()
+                        ):
+                            summary_bullets.append(report["summary"].strip())
+                        for upd in report.get("task_updates") or []:
+                            if (
+                                isinstance(upd, dict)
+                                and upd.get("state") == "done"
+                                and isinstance(upd.get("summary"), str)
+                                and upd["summary"].strip()
+                            ):
+                                summary_bullets.append(upd["summary"].strip())
+                    fallback_msg = format_commit_message(
+                        claimed["work_item"].get("title") or "Apply approved changes",
+                        summary_bullets,
+                    )
                     result["candidate"] = capture(
                         prepared.workspace,
                         snapshot["base"],
                         snapshot["source"]["allowed_paths"],
                         snapshot["source"].get("protected_paths", []),
                         snapshot["source"].get("diff_limits"),
+                        commit_message=fallback_msg,
                     )
                     if result["candidate"]["scope_violations"]:
                         ok = False
@@ -897,7 +936,11 @@ class Worker:
                     else:
                         result["dispositions"] = dispositions
                         tree_changed = bool(
-                            git(prepared.workspace, "diff", candidate["commit"], "--")
+                            git(prepared.workspace, "rev-parse", "HEAD")
+                            != candidate["commit"]
+                            or git(
+                                prepared.workspace, "diff", candidate["commit"], "--"
+                            )
                             or git(prepared.workspace, "ls-files", "--others").strip()
                         )
                         if not tree_changed:
@@ -913,12 +956,22 @@ class Worker:
                                 ),
                             }
                         else:
+                            applied_notes = [
+                                str(d.get("reason") or "").strip()
+                                for d in dispositions
+                                if d.get("disposition") == "applied"
+                                and str(d.get("reason") or "").strip()
+                            ]
+                            rem_title = f"Address review feedback: {claimed['work_item'].get('title') or 'updates'}"
                             result["candidate"] = capture(
                                 prepared.workspace,
                                 snapshot["base"],
                                 snapshot["source"]["allowed_paths"],
                                 snapshot["source"].get("protected_paths", []),
                                 snapshot["source"].get("diff_limits"),
+                                commit_message=format_commit_message(
+                                    rem_title, applied_notes
+                                ),
                             )
                             if result["candidate"]["scope_violations"]:
                                 ok = False

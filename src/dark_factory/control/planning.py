@@ -722,3 +722,112 @@ class PlanningMixin(ControllerCore):
         if not row:
             raise ControllerError("proposal version not found")
         return json.loads(row["payload_json"])
+
+    def handoff(self, wid: str, version: int | None = None) -> dict[str, Any]:
+        """Render a clean, trusting Markdown handoff prompt from a planned work item."""
+        root = self.store.one("SELECT * FROM work_items WHERE id=?", (wid,))
+        if not root:
+            raise ControllerError("work item not found")
+        target_version = root["plan_version"] if version is None else version
+        plan_doc: dict[str, Any]
+        if (
+            target_version
+            and target_version == root["plan_version"]
+            and root["plan_json"]
+        ):
+            plan_doc = json.loads(root["plan_json"])
+        else:
+            plan_doc = self.proposal(wid, target_version)
+        proposal = plan_doc.get("proposal") or {}
+        if not proposal:
+            raise ControllerError("no plan proposal is available yet for handoff")
+
+        lines: list[str] = [
+            f"# Handoff: {root['title']}",
+            "",
+            f"- **Repository:** `{root['repo']}`",
+            f"- **Base commit:** `{plan_doc.get('base_commit') or 'main'}`",
+        ]
+        allowed = plan_doc.get("allowed_paths") or []
+        protected = plan_doc.get("protected_paths") or []
+        if allowed:
+            lines.append(
+                "- **Editable paths:** " + ", ".join(f"`{p}`" for p in allowed)
+            )
+        if protected:
+            lines.append(
+                "- **Protected paths (do not edit):** "
+                + ", ".join(f"`{p}`" for p in protected)
+            )
+        lines.append("")
+
+        if proposal.get("why"):
+            lines.extend(["## Why", "", str(proposal["why"]).strip(), ""])
+        if proposal.get("what"):
+            lines.extend(["## What to build", "", str(proposal["what"]).strip(), ""])
+
+        tasks = proposal.get("tasks") or []
+        if tasks:
+            lines.append("## Tasks")
+            lines.append("")
+            for idx, task in enumerate(tasks, 1):
+                if isinstance(task, dict):
+                    desc = str(task.get("description") or "").strip()
+                    checks = task.get("checks") or []
+                    suffix = f" (checks: {', '.join(checks)})" if checks else ""
+                    lines.append(f"{idx}. {desc}{suffix}")
+                else:
+                    lines.append(f"{idx}. {task}")
+            lines.append("")
+
+        acceptance = proposal.get("acceptance") or []
+        if acceptance:
+            lines.append("## Acceptance criteria")
+            lines.append("")
+            for item in acceptance:
+                if isinstance(item, dict):
+                    cid = item.get("id", "")
+                    desc = str(item.get("description") or "").strip()
+                    lines.append(f"- **{cid}**: {desc}")
+                else:
+                    lines.append(f"- {item}")
+            lines.append("")
+
+        assumptions = proposal.get("assumptions") or []
+        if assumptions:
+            lines.append("## Assumptions")
+            lines.append("")
+            for item in assumptions:
+                lines.append(f"- {str(item).strip()}")
+            lines.append("")
+
+        tests = proposal.get("test_instructions") or []
+        if tests:
+            lines.append("## How to verify")
+            lines.append("")
+            for item in tests:
+                lines.append(f"- {str(item).strip()}")
+            lines.append("")
+
+        lines.extend(
+            [
+                "## Working style",
+                "",
+                "You are a trusted, capable engineer. Use good judgment on local design details within the editable paths above.",
+                "",
+                "Before finishing:",
+                "- Do a quick simplification pass over your diff for net-less-code wins (avoid overdefensive internal checks, one-time-use helpers, and redundant tests; keep boundary checks and required tests).",
+                "- Check public names and inline documentation so they are idiomatic, readable, and free of jargon.",
+                "- Organize verified work into incremental, reviewable commits on top of the base commit. Give each commit a descriptive title and a short plain-English bulleted executive summary at the top.",
+                "",
+            ]
+        )
+        markdown = "\n".join(lines).rstrip() + "\n"
+        return {
+            "work_item_id": wid,
+            "repo": root["repo"],
+            "title": root["title"],
+            "plan_version": target_version,
+            "status": root["status"],
+            "markdown": markdown,
+        }
