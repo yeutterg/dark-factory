@@ -128,13 +128,72 @@ def within(path: str, allowed: list[str]) -> bool:
     )
 
 
+def format_commit_message(title: str, bullets: list[str] | None = None) -> str:
+    """Build a descriptive commit message with a short plain-English bulleted summary."""
+    subject = " ".join((title or "").split()).strip()
+    if not subject:
+        subject = "Apply approved changes"
+    if len(subject) > 72:
+        subject = subject[:69].rstrip() + "..."
+    clean_bullets: list[str] = []
+    for raw in bullets or []:
+        text = " ".join(str(raw).split()).strip().lstrip("-*• ").strip()
+        if text and text not in clean_bullets:
+            clean_bullets.append(text[:180])
+        if len(clean_bullets) >= 4:
+            break
+    if not clean_bullets:
+        return subject
+    body = "\n".join(f"- {line}" for line in clean_bullets)
+    return f"{subject}\n\n{body}"
+
+
+def _read_commits(workspace: Path, base: str, head: str) -> list[dict[str, str]]:
+    """Return oldest-to-newest commit metadata for ``base..head``."""
+    raw = git(
+        workspace,
+        "log",
+        "--reverse",
+        "--format=%H%x1f%s%x1f%b%x1e",
+        f"{base}..{head}",
+    )
+    commits: list[dict[str, str]] = []
+    for record in raw.split("\x1e"):
+        record = record.strip()
+        if not record:
+            continue
+        parts = record.split("\x1f", 2)
+        if len(parts) < 2 or not parts[0]:
+            continue
+        sha = parts[0].strip()
+        subject = parts[1].strip()
+        body = parts[2].strip() if len(parts) > 2 else ""
+        commits.append(
+            {
+                "sha": sha,
+                "short_sha": sha[:7],
+                "subject": subject,
+                "body": body,
+            }
+        )
+    return commits
+
+
 def capture(
     workspace: Path,
     base: str,
     allowed: list[str],
     protected: list[str],
     limits: dict | None = None,
+    commit_message: str | None = None,
 ) -> dict:
+    # Verify candidate history still descends from the approved base commit.
+    try:
+        git(workspace, "merge-base", "--is-ancestor", base, "HEAD")
+        descends = True
+    except RuntimeError:
+        descends = False
+
     # Capture all files, including ignored files: unknown generated output is not silently lost.
     git(
         workspace,
@@ -154,11 +213,29 @@ def capture(
         workspace, "diff", "--cached", "--no-renames", "--name-only", "-z", base
     ).split("\0")
     names = [name for name in names if name]
+
+    # Check scope across both the net diff and every intermediate commit in base..HEAD
+    # so an earlier commit cannot touch a protected or out-of-scope file and revert it.
+    inspected_paths = set(names)
+    if descends:
+        for entry in git(
+            workspace,
+            "log",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            f"{base}..HEAD",
+        ).split("\0"):
+            if entry:
+                inspected_paths.add(entry)
     flags = [
         name
-        for name in names
+        for name in sorted(inspected_paths)
         if not within(name, allowed) or within(name, protected_paths(protected))
     ]
+    if not descends:
+        flags.append("history-rewrite: candidate does not descend from base")
     if limits:
         # A diff beyond the approved size is a scope violation: no repair is offered.
         if len(names) > limits["max_files"]:
@@ -179,12 +256,32 @@ def capture(
     for entry in git(workspace, "ls-files", "--stage").splitlines():
         if entry.startswith("120000 "):
             flags.append(entry.split("\t", 1)[-1])
-    git(workspace, "commit", "--allow-empty", "-m", "Factory candidate")
+    if descends:
+        for line in git(
+            workspace, "log", "--raw", "--no-abbrev", "--format=", f"{base}..HEAD"
+        ).splitlines():
+            if line.startswith(":") and " 120000 " in line:
+                flags.append(line.split("\t", 1)[-1])
+
+    existing_commits = (
+        int(git(workspace, "rev-list", "--count", f"{base}..HEAD") or "0")
+        if descends
+        else 0
+    )
+    has_staged = bool(git(workspace, "diff", "--cached", "--name-only"))
+    if existing_commits == 0 or has_staged:
+        message = (commit_message or "").strip() or format_commit_message(
+            "Apply approved changes",
+            ["Captured verified updates for this change."],
+        )
+        git(workspace, "commit", "--allow-empty", "-m", message)
     commit = git(workspace, "rev-parse", "HEAD")
     diff = git(workspace, "diff", "--binary", base, commit)
+    commits = _read_commits(workspace, base, commit) if descends else []
     return {
         "base": base,
         "commit": commit,
+        "commits": commits,
         "changed_paths": names,
         "scope_violations": sorted(set(flags)),
         "diff": diff,
