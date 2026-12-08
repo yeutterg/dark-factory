@@ -82,7 +82,7 @@ def test_work_next_guides_caller_across_lifecycle(tmp_path):
     cfg, store, ctrl = build(tmp_path)
     try:
         assert "work_next" in {t["name"] for t in definitions()}
-        actor = "contributor:restful-orchestrator"
+        actor = "contributor:example-agent"
 
         # Cold call with no active work -> tells caller to call work_start.
         cold = ctrl.work_next(None, actor)

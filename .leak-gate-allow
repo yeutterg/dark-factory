@@ -1,0 +1,9 @@
+# Built-in rule exceptions for the leak gate (scripts/leak_gate.py): "<rule> <path-regex>".
+# These are deliberate fake secrets in redaction tests. Private denylist terms can never be allowed here.
+secret-bearer-literal ^tests/test_redaction_shapes\.py$
+secret-api-key ^tests/test_subprocess_backends\.py$
+# The leak gate's own tests contain one deliberate example of each built-in rule.
+local-home-path ^tests/test_leak_gate\.py$
+local-tailnet-host ^tests/test_leak_gate\.py$
+local-tailscale-ip ^tests/test_leak_gate\.py$
+email-address ^tests/test_leak_gate\.py$

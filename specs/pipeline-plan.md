@@ -28,7 +28,7 @@ on 2026-11-26. A4 is the starting rule only; lifting it is tracked in
 [issue 18](https://github.com/yeutterg/dark-factory/issues/18).
 
 - A1. Build and test run before independent review. Package and sign run
-  before any deploy or OTA.
+  before any deploy or rollout.
 - A2. Merge, release approval and promotion to production stay human
   decisions. The factory executes the deploy only after the recorded decision.
 - A3. One change belongs to one repository. A feature that spans
@@ -74,9 +74,9 @@ Stages 6 and 7 replace today's single `check` stage. Existing
 | 3 | test | factory runner | release test evidence |
 | 4 | package | factory runner | signed package, digest |
 | 5 | approve | human | approval bound to package digest |
-| 6 | stage | factory runner | staged deploy or beta OTA |
+| 6 | stage | factory runner | staged deploy or beta rollout |
 | 7 | verify | factory runner, manual steps allowed | soak evidence |
-| 8 | promote | human, then factory runner | production deploy or OTA |
+| 8 | promote | human, then factory runner | production deploy or rollout |
 | 9 | close | factory | release notes, post-release check |
 
 `rollback` is a named operator command that redeploys the previous kept
@@ -114,7 +114,7 @@ factory listens to and records a trusted first commit for each when it is
 adopted, so adoption itself is a host decision. This is the same split the
 Warp definition uses today.
 
-Illustrative content (names are examples, not the Restful configuration; shown
+Illustrative content (names are examples, not any real configuration; shown
 as TOML for brevity, the file is YAML):
 
 ```toml
@@ -122,32 +122,32 @@ schema_version = 1
 
 [change.build]
 runner = "local"
-labels = ["esp-idf"]
+labels = ["gpu"]
 steps = [["./scripts/factory/build", "--unsigned"]]
-artifacts = ["build/*.bin"]
-caches = ["ccache", "managed_components"]
+artifacts = ["build/*.pkg"]
+caches = ["ccache", "deps"]
 
 [change.test]
 steps = [["./scripts/factory/test-host"]]
 
-[release.beta-ota]
+[release.beta-rollout]
 branch = "main"
 keep = 2
 
-[release.beta-ota.package]
+[release.beta-rollout.package]
 runner = "gha"
 steps = [["./scripts/factory/package", "--sign"]]
-secrets = ["firmware-signing"]
+secrets = ["release-signing"]
 
-[release.beta-ota.stage]
-steps = [["./scripts/factory/ota", "--campaign", "beta"]]
+[release.beta-rollout.stage]
+steps = [["./scripts/factory/rollout", "--campaign", "beta"]]
 
-[release.beta-ota.verify]
+[release.beta-rollout.verify]
 steps = [["./scripts/factory/soak-report"]]
-manual = ["Confirm on a physical lamp"]
+manual = ["Confirm on a physical test device"]
 
-[release.beta-ota.promote]
-steps = [["./scripts/factory/ota", "--campaign", "production"]]
+[release.beta-rollout.promote]
+steps = [["./scripts/factory/rollout", "--campaign", "production"]]
 ```
 
 An app repository would define kinds such as `internal`, `testflight` and
@@ -200,7 +200,7 @@ Rules:
 A stage job is claimed like any job today: leased, heartbeated, time-bounded.
 
 - **local**: a factory worker on any registered machine. Workers advertise
-  labels (`esp-idf`, `macos`, `docker`). A worker claims a job only under its
+  labels (`gpu`, `macos`, `docker`). A worker claims a job only under its
   configured parallel limit, load ceiling and free-disk floor. This is how
   spare compute is used.
 - **gha**: the factory dispatches one reusable workflow, which runs the same
@@ -315,9 +315,9 @@ repository unless stated.
 
 **P8 — Adoption** (each step needs its own human approval)
 1. Dark Factory itself.
-2. The cloud repository.
-3. The app repository.
-4. The firmware repository, including hardware manual steps.
+2. A backend service repository.
+3. A client application repository.
+4. A hardware-facing repository, including manual verification steps.
 - Each adoption writes the repository's pipeline file, wraps its existing
   build and release scripts as steps, and turns on the required status.
 - The orchestrator's issue-lifecycle and review-feedback hooks are retired

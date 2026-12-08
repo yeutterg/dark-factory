@@ -28,3 +28,16 @@ evals/tmp/
 /factory.toml
 /factory.local.toml
 /build/
+
+# Operator-local material that must never enter a public repository
+states/
+tokens.env
+machine.toml
+*__*/factory.toml
+*__*/worker.toml
+*__*/tokens.env
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+leak-denylist*.txt

@@ -21,6 +21,7 @@ ROOT_FILES = {
     "LICENSE",
     "pyproject.toml",
     ".gitignore",
+    ".leak-gate-allow",
     "Dockerfile",
     "compose.yaml",
     "compose.live.yaml",

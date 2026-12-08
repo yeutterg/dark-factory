@@ -86,7 +86,7 @@ Implementation authority remains the [specification](spec.md) and [constitution]
 - [x] P5 release roots: two human decisions bound to the package digest, manual verification, retention, rollback.
 - [x] P6 code-host contract: written contract, reference fake, conformance suite over both adapters, no GitHub calls outside the two adapters.
 - [x] P7 metrics: one report over both loops.
-- [ ] P8 adoption, one repository at a time, each with human approval. Dark Factory's own pipeline file is written; cloud, app and firmware are not adopted.
+- [ ] P8 adoption, one repository at a time, each with human approval. Dark Factory's own pipeline file is written; no other repository is adopted yet.
 
 ## Follow-up issues 19 to 24
 
