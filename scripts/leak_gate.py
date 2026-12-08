@@ -27,6 +27,7 @@ rule for matching paths (for example redaction test fixtures). It never silences
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import subprocess
@@ -73,7 +74,8 @@ EMAIL_OK_SUFFIXES = (
     "anthropic.com",
 )
 FORBIDDEN_PATH = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[^/]*)?|tokens\.env|machine\.toml|factory\.local\.toml"
+    r"(?:^|/)(?:\.env(?:\.[^/]*)?|tokens\.env|machine\.toml|[^/]*\.local\.toml"
+    r"|leak-denylist[^/]*|[^/]*__[^/]*/(?:factory|worker)\.toml"
     r"|[^/]*\.(?:sqlite|sqlite3|db)(?:-wal|-shm)?|[^/]*\.pem|[^/]*\.p12"
     r"|state|states|work-items|mirrors)(?:/|$)"
 )
@@ -146,15 +148,18 @@ def load_rules(builtin_only: bool) -> Rules:
     return Rules(deny, keep)
 
 
+def parse_allow(text: str) -> list[tuple[str, re.Pattern[str]]]:
+    allow: list[tuple[str, re.Pattern[str]]] = []
+    for raw in text.splitlines():
+        parts = raw.split(None, 1)
+        if len(parts) == 2 and not parts[0].startswith("#"):
+            allow.append((parts[0], re.compile(parts[1].strip())))
+    return allow
+
+
 def load_allow(root: Path) -> list[tuple[str, re.Pattern[str]]]:
     path = root / ALLOW_FILE
-    allow: list[tuple[str, re.Pattern[str]]] = []
-    if path.is_file():
-        for raw in path.read_text().splitlines():
-            parts = raw.split(None, 1)
-            if len(parts) == 2 and not parts[0].startswith("#"):
-                allow.append((parts[0], re.compile(parts[1].strip())))
-    return allow
+    return parse_allow(path.read_text()) if path.is_file() else []
 
 
 class Scanner:
@@ -168,6 +173,14 @@ class Scanner:
 
     def _allowed(self, rule: str, path: str) -> bool:
         return any(r == rule and p.search(path) for r, p in self.allow)
+
+    def shown(self, path: str) -> str:
+        """The path for output; a path that itself matches the denylist is never printed."""
+        if any(pat.search(path) for _, pat in self.rules.deny):
+            return (
+                "<private-path:" + hashlib.sha256(path.encode()).hexdigest()[:8] + ">"
+            )
+        return path
 
     def _add(self, where: str, rule: str, path: str = "") -> None:
         if rule.startswith("denylist:") or not self._allowed(rule, path):
@@ -189,14 +202,15 @@ class Scanner:
             if not m.group(1).lower().endswith(EMAIL_OK_SUFFIXES):
                 self._add(where, "email-address", path)
 
-    def path(self, where: str, path: str) -> None:
+    def path(self, label: str, path: str) -> None:
+        where = f"{label}:{self.shown(path)}"
         for name, pat in self.rules.deny:
             if pat.search(path):
                 self._add(where, name + "(path)", path)
         if FORBIDDEN_PATH.search(path) and not ALLOWED_PATH.search(path):
             self._add(where, "forbidden-path", path)
         if path.lower().endswith(BINARY_SUFFIXES):
-            self.warnings.add(f"WARN {where} binary file, review it by eye: {path}")
+            self.warnings.add(f"WARN {where} binary file, review it by eye")
 
     def text(self, where: str, text: str, path: str = "") -> None:
         for number, row in enumerate(text.splitlines(), 1):
@@ -223,22 +237,40 @@ def toplevel() -> Path:
     return Path(git("rev-parse", "--show-toplevel").strip())
 
 
+# Fixed flags so a user's diff.* settings (mnemonic prefixes, renames, external drivers) cannot
+# change what is scanned. -m also shows what a merge commit itself introduced.
+DIFF_FLAGS = [
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--diff-filter=ACMR",
+]
+
+
 def scan_diff(scanner: Scanner, label: str, diff: str) -> None:
     path = ""
     new_line = 0
     for row in diff.splitlines():
         if row.startswith("+++ "):
             path = row[4:].removeprefix("b/") if row != "+++ /dev/null" else ""
-            if path:
-                scanner.path(f"{label}:{path}", path)
         elif row.startswith("@@"):
             m = re.search(r"\+(\d+)", row)
             new_line = int(m.group(1)) - 1 if m else 0
         elif row.startswith("+") and not row.startswith("+++"):
             new_line += 1
-            scanner.line(f"{label}:{path}:{new_line}", row[1:], path)
+            scanner.line(f"{label}:{scanner.shown(path)}:{new_line}", row[1:], path)
         elif row.startswith("Binary files") and "differ" in row:
-            scanner.warnings.add(f"WARN {label} binary change: {row[:160]}")
+            scanner.warnings.add(f"WARN {label} binary change, review it by eye")
+
+
+def scan_names(scanner: Scanner, label: str, names: list[str]) -> None:
+    """Check file names on their own: a staged database or a pure rename has no text patch."""
+    for name in names:
+        if name:
+            scanner.path(label, name)
 
 
 def scan_commits(scanner: Scanner, revs: list[str]) -> None:
@@ -248,16 +280,16 @@ def scan_commits(scanner: Scanner, revs: list[str]) -> None:
             continue
         sha, _, body = record.strip("\n").partition("\x1f")
         scanner.text(f"commit {sha[:8]} message", body)
-    diff = git(
-        "log",
-        "-p",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--diff-filter=ACMR",
-        "--format=@@COMMIT %H",
-        *revs,
+    listing = git(
+        "log", "-m", "--name-only", *DIFF_FLAGS[2:], "--format=@@COMMIT %H", *revs
     )
+    sha = ""
+    for row in listing.splitlines():
+        if row.startswith("@@COMMIT "):
+            sha = row.split()[1]
+        elif row.strip():
+            scanner.path(f"commit {sha[:8]}", row)
+    diff = git("log", "-m", "-p", *DIFF_FLAGS, "--format=@@COMMIT %H", *revs)
     sha = ""
     chunk: list[str] = []
 
@@ -275,10 +307,9 @@ def scan_commits(scanner: Scanner, revs: list[str]) -> None:
 
 
 def mode_staged(scanner: Scanner) -> None:
-    diff = git(
-        "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"
-    )
-    scan_diff(scanner, "staged", diff)
+    names = git("diff", "--cached", "--name-only", "-z", *DIFF_FLAGS[2:]).split("\0")
+    scan_names(scanner, "staged", names)
+    scan_diff(scanner, "staged", git("diff", "--cached", *DIFF_FLAGS))
 
 
 def mode_message(scanner: Scanner, file: str) -> None:
@@ -304,20 +335,24 @@ def mode_push(scanner: Scanner, remote: str | None) -> None:
             revs = [local_sha, "--not", f"--remotes={remote}"]
         else:
             revs = [local_sha, "--not", "--remotes"]
+        # Use the exceptions file of the commits being pushed, not of the checked-out branch.
+        scanner.allow = parse_allow(
+            git("show", f"{local_sha}:{ALLOW_FILE}", check=False)
+        )
         scan_commits(scanner, revs)
 
 
 def mode_tree(scanner: Scanner, root: Path) -> None:
     names = git("ls-files", "-z", root=root).split("\0")
     for name in filter(None, names):
-        scanner.path(f"tree:{name}", name)
+        scanner.path("tree", name)
         file = root / name
         if not file.is_file() or file.is_symlink():
             continue
         data = file.read_bytes()
         if b"\0" in data[:4096]:
             continue
-        scanner.text(f"tree:{name}", data.decode(errors="replace"), name)
+        scanner.text(f"tree:{scanner.shown(name)}", data.decode(errors="replace"), name)
 
 
 def main(argv: list[str] | None = None) -> int:

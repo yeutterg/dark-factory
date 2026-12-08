@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 
 GATE = Path(__file__).resolve().parents[1] / "scripts" / "leak_gate.py"
+FAKE_KEY = (
+    "AKIA" + "ABCDEFGHIJKLMNOP"
+)  # built at run time: no secret-shaped literal in the file
 TERM = "zebra-codename"  # neutral stand-in for a private term
 
 
@@ -97,7 +100,7 @@ def test_missing_denylist_fails_closed_but_builtin_only_works(repo: Path) -> Non
         ("host box.tail1a2b3c.ts.net\n", "local-tailnet-host"),
         ("ip 100.101.102.103\n", "local-tailscale-ip"),
         ("mail person@somecompany.com\n", "email-address"),
-        ("key = 'AKIAABCDEFGHIJKLMNOP'\n", "secret-aws-key"),
+        ("key = '" + FAKE_KEY + "'\n", "secret-aws-key"),
     ],
 )
 def test_builtin_rules(repo: Path, text: str, rule: str) -> None:
@@ -125,7 +128,7 @@ def test_forbidden_paths(repo: Path) -> None:
 
 
 def test_allow_file_silences_builtin_but_not_denylist(repo: Path) -> None:
-    stage(repo, "t.py", f"x = 'AKIAABCDEFGHIJKLMNOP' # {TERM}\n")
+    stage(repo, "t.py", f"x = '{FAKE_KEY}' # {TERM}\n")
     stage(repo, ".leak-gate-allow", "secret-aws-key ^t\\.py$\n")
     done = run_gate(repo, "staged")
     assert "secret-aws-key" not in done.stdout and "rule=denylist:2" in done.stdout
@@ -185,3 +188,46 @@ def test_installed_hooks_block_commit_and_push(repo: Path, tmp_path: Path) -> No
         text=True,
     )
     assert msg.returncode != 0
+
+
+def test_a_private_term_in_a_file_name_is_not_printed(repo: Path) -> None:
+    stage(repo, f"notes-{TERM}.md", "plain\n")
+    done = run_gate(repo, "staged")
+    assert done.returncode == 1 and "<private-path:" in done.stdout
+    assert TERM not in done.stdout + done.stderr
+
+
+def test_an_empty_database_file_is_still_rejected(repo: Path) -> None:
+    (repo / "x.sqlite").write_bytes(b"")
+    subprocess.run(["git", "add", "x.sqlite"], cwd=repo, check=True)
+    done = run_gate(repo, "--builtin-only", "staged", deny=None)
+    assert done.returncode == 1 and "forbidden-path" in done.stdout
+
+
+def test_generated_profile_files_are_rejected_at_any_depth(repo: Path) -> None:
+    stage(repo, "deep/org__repo/factory.toml", "x = 1\n")
+    stage(repo, "deep/other.local.toml", "x = 1\n")
+    done = run_gate(repo, "--builtin-only", "staged", deny=None)
+    assert done.stdout.count("forbidden-path") == 2
+
+
+def test_text_introduced_by_a_merge_is_scanned(repo: Path) -> None:
+    stage(repo, "a.md", "one\n")
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
+    ).stdout.strip()
+    subprocess.run(["git", "checkout", "-qb", "side"], cwd=repo, check=True)
+    stage(repo, "side.md", "side\n")
+    subprocess.run(["git", "commit", "-qm", "side"], cwd=repo, check=True)
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+    stage(repo, "main.md", "main\n")
+    subprocess.run(["git", "commit", "-qm", "main"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "merge", "--no-commit", "--no-ff", "-q", "side"], cwd=repo, check=True
+    )
+    (repo / "a.md").write_text(f"one {TERM}\n")
+    subprocess.run(["git", "add", "a.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "merge"], cwd=repo, check=True)
+    done = run_gate(repo, "range", f"{base}..HEAD")
+    assert done.returncode == 1 and "a.md" in done.stdout

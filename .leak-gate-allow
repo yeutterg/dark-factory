@@ -3,7 +3,6 @@
 secret-bearer-literal ^tests/test_redaction_shapes\.py$
 secret-api-key ^tests/test_subprocess_backends\.py$
 # The leak gate's own tests contain one deliberate example of each built-in rule.
-secret-aws-key ^tests/test_leak_gate\.py$
 local-home-path ^tests/test_leak_gate\.py$
 local-tailnet-host ^tests/test_leak_gate\.py$
 local-tailscale-ip ^tests/test_leak_gate\.py$

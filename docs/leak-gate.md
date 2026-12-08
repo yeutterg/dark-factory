@@ -15,7 +15,7 @@ to pass the text itself (for a CI secret). With no denylist the gate fails close
 The gate prints the place and the rule name, never the matched text.
 
 ```sh
-scripts/install-leak-gate [REPO_DIR ...]   # pre-commit, commit-msg and pre-push hooks
+scripts/install-leak-gate [REPO_DIR ...]   # hooks; copies the gate to ~/.config/dark-factory/leak_gate.py
 python3 scripts/leak_gate.py staged        # what is staged now
 python3 scripts/leak_gate.py tree          # every tracked file
 python3 scripts/leak_gate.py history       # every commit on every ref
@@ -25,3 +25,6 @@ python3 scripts/leak_gate.py --builtin-only tree   # generic rules only, no deny
 Exit status: 0 clean, 1 findings, 2 setup problem. Deliberate fake secrets in tests are listed in
 `.leak-gate-allow` (`<rule> <path-regex>`); that file can silence built-in rules only, never denylist
 terms. Binary files (images, PDFs) get a warning: open them and check them by eye.
+
+The hooks always run the installed copy (`~/.config/dark-factory/leak_gate.py`, or `LEAK_GATE_BIN`), never a script from
+the branch you have checked out. Rerun the installer after the gate changes.

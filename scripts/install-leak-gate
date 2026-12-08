@@ -27,10 +27,9 @@ write_hook() { # name, body
   {
     echo '#!/bin/sh'
     echo "$marker"
-    echo 'top=$(git rev-parse --show-toplevel) || exit 1'
-    echo 'gate="$top/scripts/leak_gate.py"'
-    echo "[ -f \"\$gate\" ] || gate=\"\${LEAK_GATE_BIN:-$gate_dst}\""
-    echo '[ -f "$gate" ] || { echo "leak-gate: script not found" >&2; exit 1; }'
+    # Always the installed copy, never a script from the checked-out branch.
+    echo "gate=\"\${LEAK_GATE_BIN:-$gate_dst}\""
+    echo '[ -f "$gate" ] || { echo "leak-gate: $gate not found, rerun scripts/install-leak-gate" >&2; exit 1; }'
     if [ "$name" = pre-push ]; then
       echo 'input=$(cat)'
       echo 'if [ -x "$0.pre-leak-gate" ]; then printf "%s\n" "$input" | "$0.pre-leak-gate" "$@" || exit $?; fi'
