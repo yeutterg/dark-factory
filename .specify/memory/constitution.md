@@ -25,7 +25,7 @@ scope, routes, budget, and deadline. Prompts cannot enable remediation or expand
 its authority.
 
 ### Project behavior stays outside the core
-The controller depends on normalized records, harness and environment protocols, and named JSON commands. Vendor APIs, Restful product details, and preview recipes live in adapters or project scripts.
+The controller depends on normalized records, harness and environment protocols, and named JSON commands. Vendor APIs, product-specific details, and preview recipes live in adapters or project scripts.
 
 ## Invariants
 

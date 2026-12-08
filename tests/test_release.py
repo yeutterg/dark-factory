@@ -33,7 +33,7 @@ release:
       artifacts: ["*.bin"]
       secrets: [signing-key]
     stage: {steps: [["python", "-c", "pass"]]}
-    verify: {steps: [["python", "-c", "pass"]], manual: ["Confirm on a lamp"]}
+    verify: {steps: [["python", "-c", "pass"]], manual: ["Confirm on a test device"]}
     promote: {steps: [["python", "-c", "pass"]]}
 """
 
@@ -119,7 +119,7 @@ def test_two_human_decisions_and_the_manual_items_gate_production(world):
         ctrl.release_approve(rid, "promote", "ada")  # the manual item is not confirmed
     with pytest.raises(ControllerError, match="not a manual verification item"):
         ctrl.release_confirm(rid, "something else", "ada")
-    ctrl.release_confirm(rid, "Confirm on a lamp", "ada", "lamp 3 updated")
+    ctrl.release_confirm(rid, "Confirm on a test device", "ada", "device 3 updated")
     assert ctrl.release_status(rid)["status"] == "awaiting_promotion_approval"
     done = ctrl.release_approve(rid, "promote", "ada")
     assert done["status"] == "released"
@@ -134,7 +134,7 @@ def test_explicit_release_run_consumes_a_queued_promotion_once(world, monkeypatc
     run_automatic(ctrl, rid)
     ctrl.release_approve(rid, "package", "greg")
     run_automatic(ctrl, rid)
-    ctrl.release_confirm(rid, "Confirm on a lamp", "ada")
+    ctrl.release_confirm(rid, "Confirm on a test device", "ada")
     queued = ctrl.release_approve(rid, "promote", "ada", asynchronous=True)
     assert queued["status"] == "promotion_approved"
 
@@ -158,7 +158,7 @@ def test_a_changed_package_voids_the_approval(world):
     run_automatic(ctrl, rid)
     ctrl.release_approve(rid, "package", "greg")
     run_automatic(ctrl, rid)
-    ctrl.release_confirm(rid, "Confirm on a lamp", "ada")
+    ctrl.release_confirm(rid, "Confirm on a test device", "ada")
     store.execute("UPDATE releases SET package_digest=? WHERE id=?", ("0" * 64, rid))
     with pytest.raises(ControllerError, match="no longer covers this package"):
         ctrl.release_approve(rid, "promote", "ada")
@@ -202,7 +202,7 @@ def test_only_the_newest_packages_are_kept_and_rollback_redeploys_the_previous(w
         run_automatic(ctrl, rid)
         ctrl.release_approve(rid, "package", "greg")
         run_automatic(ctrl, rid)
-        ctrl.release_confirm(rid, "Confirm on a lamp", "ada")
+        ctrl.release_confirm(rid, "Confirm on a test device", "ada")
         ctrl.release_approve(rid, "promote", "ada")
         return rid
 

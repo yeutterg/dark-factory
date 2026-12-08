@@ -89,7 +89,7 @@ class _ReleaseHarness:
         return {"status": self._release(rid)["status"]}
 
     def _pipeline_of(self, _release):
-        verify = SimpleNamespace(manual=["lamp"])
+        verify = SimpleNamespace(manual=["device"])
         return SimpleNamespace(
             releases={"prod": SimpleNamespace(stages={"verify": verify})}
         )
@@ -117,7 +117,7 @@ def test_release_confirmations_are_digest_bound_and_purged_on_retry(tmp_path):
         store.execute(
             "INSERT INTO release_confirmations(release_id,item,actor,at,evidence,package_digest) "
             "VALUES (?,?,?,?,?,?)",
-            ("rel", "lamp", "ada", "now", "ok", "old"),
+            ("rel", "device", "ada", "now", "ok", "old"),
         )
         harness = _ReleaseHarness(store)
         harness._maybe_ready_to_promote("rel")

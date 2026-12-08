@@ -33,7 +33,7 @@ release:
       runner: gha
       secrets: [signing-key]
     stage: {steps: [["./scripts/ota", "beta"]]}
-    verify: {steps: [["./scripts/soak"]], manual: ["Confirm on a lamp"]}
+    verify: {steps: [["./scripts/soak"]], manual: ["Confirm on a test device"]}
     promote: {steps: [["./scripts/ota", "production"]]}
 """
 

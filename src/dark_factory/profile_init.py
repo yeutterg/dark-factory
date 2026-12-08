@@ -1398,7 +1398,7 @@ def init_profile(
                     str(resolved_output),
                     "mcp",
                     "--actor",
-                    "contributor:restful-orchestrator",
+                    "contributor:example-agent",
                 ],
             }
         }

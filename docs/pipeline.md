@@ -27,7 +27,7 @@ every runner. Build and test run before review. The host's canonical `checks` st
 
 ```toml
 [runners.local]            # always exists; add labels it offers
-labels = ["esp-idf"]
+labels = ["gpu"]
 max_parallel = 1           # spare-capacity limits: parallel stages, load per CPU, free disk
 max_load = 0.8
 [runners.signer]

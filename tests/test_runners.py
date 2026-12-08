@@ -22,7 +22,7 @@ from dark_factory.runners import (
 PIPELINE = """
 schemaVersion: 1
 change:
-  build: {steps: [["make"]], labels: [esp-idf]}
+  build: {steps: [["make"]], labels: [gpu]}
   test: {steps: [["make", "test"]]}
 release:
   prod:
@@ -54,18 +54,18 @@ def test_a_stage_may_only_use_runners_secrets_and_labels_the_profile_grants():
     granted = runner_table(
         profile(
             runners={
-                "local": {"labels": ["esp-idf"]},
+                "local": {"labels": ["gpu"]},
                 "signer": {"kind": "gha", "secrets": ["signing-key"]},
             }
         )
     )
     check_pipeline_grants(pipeline, granted)
     ungranted = runner_table(
-        profile(runners={"local": {"labels": ["esp-idf"]}, "signer": {"kind": "gha"}})
+        profile(runners={"local": {"labels": ["gpu"]}, "signer": {"kind": "gha"}})
     )
     with pytest.raises(RunnerError, match="does not grant"):
         check_pipeline_grants(pipeline, ungranted)
-    undefined = runner_table(profile(runners={"local": {"labels": ["esp-idf"]}}))
+    undefined = runner_table(profile(runners={"local": {"labels": ["gpu"]}}))
     with pytest.raises(RunnerError, match="does not define"):
         check_pipeline_grants(pipeline, undefined)
 

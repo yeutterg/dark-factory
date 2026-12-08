@@ -31,7 +31,7 @@ def _pause_with_blocking_question(cfg, ctrl, wid, question_item):
     plan_output = json.dumps(
         {
             "why": "Keep settings safe during storage cleanup",
-            "what": "Add dayLength to the cleanup allow-list",
+            "what": "Add retentionDays to the cleanup allow-list",
             "assumptions": ["Existing NVS key layout stays unchanged"],
             "needs_input": [question_item],
             "acceptance": [
@@ -113,8 +113,8 @@ def test_answer_command_surfaces_plain_language_and_continues_planning(tmp_path)
             "yeutterg/dark-factory",
             902,
             "contributor",
-            title="Add dayLength setting",
-            body="Preserve dayLength across storage cleanup",
+            title="Add retentionDays setting",
+            body="Preserve retentionDays across storage cleanup",
             execution_mode="factory",
             local=True,
         )["work_item_id"]
@@ -123,7 +123,7 @@ def test_answer_command_surfaces_plain_language_and_continues_planning(tmp_path)
         question = {
             "question": "Allow editing storage_reclaim_engine.cpp?",
             "recommendation": "Yes, add that single file to allowed paths.",
-            "consequence": "Otherwise storage cleanup can erase dayLength.",
+            "consequence": "Otherwise storage cleanup can erase retentionDays.",
             "blocking": True,
         }
         _pause_with_blocking_question(cfg, ctrl, wid, question)
@@ -345,7 +345,7 @@ def test_init_profile_auto_detects_polyglot_checks_and_paths(tmp_path, monkeypat
     ]
 
     # 3. Embedded/C++ checkout with scripts/test/run_pre_commit_checks.sh
-    fw_repo = tmp_path / "firmware"
+    fw_repo = tmp_path / "embedded-svc"
     fw_repo.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=fw_repo, check=True)
     for d in ("components", "main", "scripts/test"):
@@ -355,7 +355,7 @@ def test_init_profile_auto_detects_polyglot_checks_and_paths(tmp_path, monkeypat
     )
     fw_toml = tmp_path / "profiles" / "fw" / "factory.toml"
     fw_meta = init_profile(
-        "acme/firmware",
+        "acme/embedded-svc",
         checkout_path=fw_repo,
         output_path=fw_toml,
         state_dir=tmp_path / "state-fw",
