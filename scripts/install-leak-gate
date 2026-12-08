@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Install the leak gate as git hooks (pre-commit, commit-msg, pre-push) in one or more clones.
+# Usage: scripts/install-leak-gate [REPO_DIR ...]      (default: the current repository)
+# Existing hooks are kept: they are renamed to <hook>.pre-leak-gate and called first.
+# The private denylist is not installed here: put it at ~/.config/dark-factory/leak-denylist.txt
+# (or set LEAK_DENYLIST_FILE), outside any repository.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+gate_src="$here/leak_gate.py"
+gate_dst="${LEAK_GATE_BIN:-$HOME/.config/dark-factory/leak_gate.py}"
+marker="# leak-gate hook (managed by scripts/install-leak-gate)"
+
+mkdir -p "$(dirname "$gate_dst")"
+if [ "$gate_src" != "$gate_dst" ]; then
+  cp "$gate_src" "$gate_dst"
+  chmod 755 "$gate_dst"
+fi
+
+write_hook() { # name, body
+  local dir="$1" name="$2" body="$3" file
+  file="$dir/$name"
+  if [ -e "$file" ] && ! grep -qF "$marker" "$file"; then
+    mv "$file" "$file.pre-leak-gate"
+    echo "kept existing $name as $name.pre-leak-gate"
+  fi
+  {
+    echo '#!/bin/sh'
+    echo "$marker"
+    echo 'top=$(git rev-parse --show-toplevel) || exit 1'
+    echo 'gate="$top/scripts/leak_gate.py"'
+    echo "[ -f \"\$gate\" ] || gate=\"\${LEAK_GATE_BIN:-$gate_dst}\""
+    echo '[ -f "$gate" ] || { echo "leak-gate: script not found" >&2; exit 1; }'
+    if [ "$name" = pre-push ]; then
+      echo 'input=$(cat)'
+      echo 'if [ -x "$0.pre-leak-gate" ]; then printf "%s\n" "$input" | "$0.pre-leak-gate" "$@" || exit $?; fi'
+    else
+      echo 'if [ -x "$0.pre-leak-gate" ]; then "$0.pre-leak-gate" "$@" || exit $?; fi'
+    fi
+    printf '%s\n' "$body"
+  } >"$file"
+  chmod 755 "$file"
+}
+
+repos=("$@")
+[ ${#repos[@]} -gt 0 ] || repos=(.)
+for repo in "${repos[@]}"; do
+  dir="$(git -C "$repo" rev-parse --git-path hooks)"
+  case "$dir" in /*) ;; *) dir="$(cd "$repo" && pwd)/$dir" ;; esac
+  mkdir -p "$dir"
+  write_hook "$dir" pre-commit 'python3 "$gate" staged || exit $?'
+  write_hook "$dir" commit-msg 'python3 "$gate" message "$1" || exit $?'
+  write_hook "$dir" pre-push 'printf "%s\n" "$input" | python3 "$gate" push "$1" || exit $?'
+  echo "installed leak-gate hooks in $dir"
+done
